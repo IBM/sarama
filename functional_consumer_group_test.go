@@ -58,6 +58,39 @@ func TestFuncJoinGroupVersionSelection(t *testing.T) {
 	}
 }
 
+func TestFuncConsumerGroupRackID(t *testing.T) {
+	t.Parallel()
+	checkKafkaVersion(t, "3.5.0")
+	setupFunctionalTest(t)
+	defer teardownFunctionalTest(t)
+
+	groupID := testFuncConsumerGroupID(t)
+	config := defaultConfig("M1")
+	config.RackID = "rack-a"
+	m1 := runTestFuncConsumerGroupMemberWithConfig(t, config, groupID, 0, nil, "test.4")
+	defer m1.Stop()
+	m1.WaitForState(2)
+
+	admin, err := NewClusterAdmin(FunctionalTestEnv.KafkaBrokerAddrs, config)
+	require.NoError(t, err)
+	defer safeClose(t, admin)
+
+	res, err := admin.DescribeConsumerGroups([]string{groupID})
+	require.NoError(t, err)
+	require.Len(t, res, 1)
+	require.Len(t, res[0].Members, 1)
+	for _, member := range res[0].Members {
+		meta, err := member.GetMemberMetadata()
+		require.NoError(t, err)
+		assert.Equal(t, int16(3), meta.Version)
+		if assert.NotNil(t, meta.RackID) {
+			assert.Equal(t, "rack-a", *meta.RackID)
+		}
+	}
+
+	m1.AssertCleanShutdown()
+}
+
 func TestFuncConsumerGroupPartitioning(t *testing.T) {
 	t.Parallel()
 	checkKafkaVersion(t, "0.10.2")
