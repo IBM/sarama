@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -577,6 +578,42 @@ func TestSyncProducerContext(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("single send takes a result that arrived before cancellation", func(t *testing.T) {
+		// select picks at random, so repeat to make losing the result near certain
+		for range 20 {
+			producer, input := newStubProducer()
+			ctx, cancel := context.WithCancel(t.Context())
+			gated := &heldDoneContext{Context: ctx, release: make(chan struct{})}
+			result := make(chan error, 1)
+			go func() {
+				_, _, err := producer.SendMessageContext(gated, newMessage())
+				result <- err
+			}()
+			msg := <-input
+			msg.expectation <- nil
+			cancel()
+			close(gated.release)
+			if err := <-result; err != nil {
+				t.Fatal("Expected the result that arrived before cancellation, found:", err)
+			}
+		}
+	})
+}
+
+// heldDoneContext holds the second call to Done until release is closed, so
+// a test can complete a send and cancel before the result select runs
+type heldDoneContext struct {
+	context.Context
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (c *heldDoneContext) Done() <-chan struct{} {
+	if c.calls.Add(1) == 2 {
+		<-c.release
+	}
+	return c.Context.Done()
 }
 
 // This example shows the basic usage pattern of the SyncProducer.
