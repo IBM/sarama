@@ -3006,6 +3006,74 @@ func TestTxnProduceRecordWithCommit(t *testing.T) {
 	require.Equal(t, ProducerTxnFlagReady, producer.txnmgr.status)
 }
 
+func TestTxnFinishFlushesPartialBatch(t *testing.T) {
+	// Flush.Messages without Frequency leaves a partial batch unsent until
+	// something else flushes it
+	newProducer := func(t *testing.T) *asyncProducer {
+		broker := NewMockBroker(t, 1)
+		t.Cleanup(broker.Close)
+
+		config := NewTestConfig()
+		config.Producer.Idempotent = true
+		config.Producer.Transaction.ID = "test"
+		config.Version = V0_11_0_0
+		config.Producer.RequiredAcks = WaitForAll
+		config.Net.MaxOpenRequests = 1
+		config.Producer.Flush.Messages = 10
+
+		metadataLeader := new(MetadataResponse)
+		metadataLeader.Version = 4
+		metadataLeader.ControllerID = broker.brokerID
+		metadataLeader.AddBroker(broker.Addr(), broker.BrokerID())
+		metadataLeader.AddTopic("test-topic", ErrNoError)
+		metadataLeader.AddTopicPartition("test-topic", 0, broker.BrokerID(), nil, nil, nil, ErrNoError)
+		broker.Returns(metadataLeader)
+
+		client, err := NewClient([]string{broker.Addr()}, config)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = client.Close() })
+
+		broker.Returns(&FindCoordinatorResponse{Coordinator: client.Brokers()[0], Version: 1})
+		broker.Returns(&InitProducerIDResponse{ProducerID: 1})
+		ap, err := NewAsyncProducerFromClient(client)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ap.Close() })
+
+		broker.Returns(&AddPartitionsToTxnResponse{
+			Errors: map[string][]*PartitionError{"test-topic": {{Partition: 0}}},
+		})
+		produceResponse := &ProduceResponse{Version: 3}
+		produceResponse.AddTopicPartition("test-topic", 0, ErrNoError)
+		broker.Returns(produceResponse)
+		broker.Returns(&EndTxnResponse{})
+		return ap.(*asyncProducer)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		finish func(*asyncProducer) error
+	}{
+		{"commit", (*asyncProducer).CommitTxn},
+		{"abort", (*asyncProducer).AbortTxn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			producer := newProducer(t)
+			require.NoError(t, producer.BeginTxn())
+			producer.Input() <- &ProducerMessage{Topic: "test-topic", Value: StringEncoder(TestMessage)}
+
+			done := make(chan error, 1)
+			go func() { done <- tc.finish(producer) }()
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("transaction did not finish with a partial batch buffered")
+			}
+			require.Equal(t, ProducerTxnFlagReady, producer.txnmgr.status)
+		})
+	}
+}
+
 func TestTxnProduceBatchAddPartition(t *testing.T) {
 	broker := NewMockBroker(t, 1)
 	defer broker.Close()
@@ -3102,6 +3170,13 @@ func TestTxnProduceBatchAddPartition(t *testing.T) {
 	producer.Input() <- &ProducerMessage{Topic: "test-topic", Partition: 0, Key: nil, Value: StringEncoder("partition-0")}
 	producer.Input() <- &ProducerMessage{Topic: "test-topic", Partition: 1, Key: nil, Value: StringEncoder("partition-1")}
 	producer.Input() <- &ProducerMessage{Topic: "test-topic", Partition: 2, Key: nil, Value: StringEncoder("partition-2")}
+
+	// CommitTxn flushes whatever is buffered, so let the three messages fill one batch first
+	require.Eventually(t, func() bool {
+		history := broker.History()
+		_, ok := history[len(history)-1].Request.(*ProduceRequest)
+		return ok
+	}, 5*time.Second, time.Millisecond)
 
 	err = producer.CommitTxn()
 	require.NoError(t, err)

@@ -122,6 +122,10 @@ type asyncProducer struct {
 	done   chan struct{}
 	closed atomic.Bool
 
+	// set while CommitTxn or AbortTxn waits for buffered messages, so broker
+	// producers send partial batches without waiting for the Flush triggers
+	flushingTxn atomic.Bool
+
 	metricsRegistry metrics.Registry
 }
 
@@ -534,6 +538,10 @@ func (p *asyncProducer) AbortTxn() error {
 }
 
 func (p *asyncProducer) finishTransaction(commit bool) error {
+	p.flushingTxn.Store(true)
+	defer p.flushingTxn.Store(false)
+	p.wakeBrokerProducers()
+
 	p.inFlight.Add(1)
 	if commit {
 		p.input <- &ProducerMessage{flags: endtxn | committxn}
@@ -542,6 +550,19 @@ func (p *asyncProducer) finishTransaction(commit bool) error {
 	}
 	p.inFlight.Wait()
 	return p.txnmgr.finishTransaction(commit)
+}
+
+// wakeBrokerProducers makes every running broker producer check flushingTxn,
+// including abandoned ones that still hold messages
+func (p *asyncProducer) wakeBrokerProducers() {
+	p.brokerLock.Lock()
+	defer p.brokerLock.Unlock()
+	for bp := range p.brokerRefs {
+		select {
+		case bp.flush <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (p *asyncProducer) Errors() <-chan *ProducerError {
@@ -981,6 +1002,7 @@ func (p *asyncProducer) newBrokerProducer(broker *Broker) *brokerProducer {
 		input:             input,
 		output:            bridge,
 		responses:         responses,
+		flush:             make(chan struct{}, 1),
 		accumulatingBatch: newProduceSet(p),
 		currentRetries:    make(map[string]map[int32]error),
 	}
@@ -1109,6 +1131,8 @@ type brokerProducer struct {
 	output    chan<- *produceSet
 	responses <-chan *brokerProducerResponse
 	abandoned chan struct{}
+	// wakes run to check flushingTxn
+	flush chan struct{}
 
 	accumulatingBatch *produceSet
 	flushingBatch     *produceSet // batch that has been muted and is ready to send
@@ -1131,7 +1155,8 @@ func (bp *brokerProducer) run() {
 
 	for {
 		var unmuteSignal <-chan struct{}
-		if bp.flushingBatch == nil && (bp.timerFired || flushAll || bp.accumulatingBatch.readyToFlush()) {
+		if bp.flushingBatch == nil && (bp.timerFired || flushAll || bp.parent.flushingTxn.Load() ||
+			bp.accumulatingBatch.readyToFlush()) {
 			unmuteSignal = bp.tryBuildFlushingBatch()
 		}
 
@@ -1211,6 +1236,7 @@ func (bp *brokerProducer) run() {
 		case <-done:
 			flushAll = true
 			done = nil
+		case <-bp.flush:
 		case output <- bp.flushingBatch:
 			bp.flushingBatch = nil
 		case <-unmuteSignal:
