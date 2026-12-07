@@ -126,8 +126,13 @@ func (ca *clusterAdmin) ListOffsets(partitions map[string]map[int32]int64, optio
 					partitionResults[tp] = &OffsetResult{Err: ErrIncompleteResponse}
 					continue
 				}
+				offset := block.Offset
+				if resp.Version == 0 && len(block.Offsets) > 0 {
+					// v0 responses only carry the Offsets array
+					offset = block.Offsets[0]
+				}
 				partitionResults[tp] = &OffsetResult{
-					Offset:      block.Offset,
+					Offset:      offset,
 					Timestamp:   block.Timestamp,
 					LeaderEpoch: block.LeaderEpoch,
 					Err:         block.Err,

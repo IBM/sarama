@@ -2655,6 +2655,27 @@ func TestListOffsets(t *testing.T) {
 		assert.Equal(t, expectedOffset, info.Offset)
 	})
 
+	t.Run("returns offsets from a v0 response", func(t *testing.T) {
+		const partition = int32(0)
+		const expectedOffset = int64(42)
+
+		broker := newMockBroker(t, 1)
+		broker.SetHandlerByMap(map[string]MockResponse{
+			"OffsetRequest":   NewMockOffsetResponse(t).SetOffset(topic, partition, OffsetNewest, expectedOffset),
+			"MetadataRequest": mockMetadataFor(t, broker).SetLeader(topic, partition, broker.BrokerID()),
+		})
+
+		result, err := newTestAdminAt(t, V0_10_0_0, broker).ListOffsets(map[string]map[int32]int64{
+			topic: {partition: OffsetNewest},
+		}, nil)
+		require.NoError(t, err)
+
+		info := result[topic][partition]
+		require.NotNil(t, info)
+		assert.Equal(t, ErrNoError, info.Err)
+		assert.Equal(t, expectedOffset, info.Offset)
+	})
+
 	t.Run("fans out across partition leaders", func(t *testing.T) {
 		const offset1 = int64(100)
 		const offset2 = int64(200)
