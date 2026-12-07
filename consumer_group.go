@@ -330,6 +330,12 @@ func (c *consumerGroup) retryJoinSync(ctx context.Context, topics []string, held
 type heldAssignment struct {
 	claims       map[string][]int32
 	generationID int32
+
+	// the generation and member id of the last successful JoinGroup, kept
+	// even if the SyncGroup that follows fails; joinedMemberID is empty until
+	// a join succeeds and again once the member is fenced
+	joinedGeneration int32
+	joinedMemberID   string
 }
 
 type rebalanceResult struct {
@@ -391,12 +397,18 @@ func (c *consumerGroup) joinSync(ctx context.Context, topics []string, held *hel
 	switch join.Err {
 	case ErrNoError:
 		c.memberID = join.MemberId
+		if held != nil {
+			held.joinedGeneration, held.joinedMemberID = join.GenerationId, join.MemberId
+		}
 		// clear the session cause only once a join succeeds so the KIP-394
 		// second request repeats the reason
 		c.lastSessionCause = nil
 	case ErrUnknownMemberId, ErrIllegalGeneration:
 		// reset member ID and retry immediately
 		c.memberID = ""
+		if held != nil {
+			held.joinedMemberID = ""
+		}
 		if c.lostHeldAssignment(held, join.Err) {
 			return nil, join.Err
 		}
@@ -474,6 +486,9 @@ func (c *consumerGroup) joinSync(ctx context.Context, topics []string, held *hel
 	case ErrUnknownMemberId, ErrIllegalGeneration:
 		// reset member ID and retry immediately
 		c.memberID = ""
+		if held != nil {
+			held.joinedMemberID = ""
+		}
 		if c.lostHeldAssignment(held, syncGroupResponse.Err) {
 			return nil, syncGroupResponse.Err
 		}
