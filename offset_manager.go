@@ -277,8 +277,8 @@ func (om *offsetManager) Commit() {
 }
 
 // transitionGeneration keeps commits out while the coordinator establishes
-// the next generation and member id. If next fails but still returns a member
-// id, the coordinator admitted the member to that generation, so it is adopted.
+// the next generation and member id; a failed transition that still returns a
+// member id was admitted to that generation, so it is adopted too
 func (om *offsetManager) transitionGeneration(next func() (int32, string, error)) error {
 	om.generationLock.Lock()
 	defer om.generationLock.Unlock()
