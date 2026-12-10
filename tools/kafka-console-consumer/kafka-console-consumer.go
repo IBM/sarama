@@ -65,7 +65,7 @@ func main() {
 
 		config.Net.TLS.Enable = true
 		config.Net.TLS.Config = tlsConfig
-		config.Net.TLS.Config.InsecureSkipVerify = *tlsSkipVerify
+		config.Net.TLS.Config.InsecureSkipVerify = *tlsSkipVerify //nolint:gosec // G402 - allow user to specify InsecureSkipVerify
 	}
 
 	c, err := sarama.NewConsumer(strings.Split(*brokerList, ","), config)
