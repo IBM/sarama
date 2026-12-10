@@ -1407,6 +1407,42 @@ func TestOffsetManagerTransitionGeneration(t *testing.T) {
 		require.Equal(t, "new-member", reqs[len(reqs)-1].ConsumerID)
 	})
 
+	t.Run("a failed transition adopts the generation it returns with a member id", func(t *testing.T) {
+		om, capture := newCapturingOffsetManager(t, false)
+
+		pom, err := om.ManagePartition("my_topic", 0)
+		require.NoError(t, err)
+
+		require.ErrorIs(t, om.transitionGeneration(func() (int32, string, error) {
+			return 7, "new-member", ErrRebalanceInProgress
+		}), ErrRebalanceInProgress)
+		pom.MarkOffset(100, "")
+		om.Commit()
+
+		reqs := capture.requests()
+		require.Len(t, reqs, 1)
+		require.Equal(t, int32(7), reqs[0].ConsumerGroupGeneration)
+		require.Equal(t, "new-member", reqs[0].ConsumerID)
+	})
+
+	t.Run("a failed transition without a member id keeps the generation", func(t *testing.T) {
+		om, capture := newCapturingOffsetManager(t, false)
+
+		pom, err := om.ManagePartition("my_topic", 0)
+		require.NoError(t, err)
+
+		require.ErrorIs(t, om.transitionGeneration(func() (int32, string, error) {
+			return 0, "", ErrUnknownMemberId
+		}), ErrUnknownMemberId)
+		pom.MarkOffset(100, "")
+		om.Commit()
+
+		reqs := capture.requests()
+		require.Len(t, reqs, 1)
+		require.Equal(t, int32(1), reqs[0].ConsumerGroupGeneration)
+		require.Equal(t, "member", reqs[0].ConsumerID)
+	})
+
 	t.Run("waits for an in-flight commit to finish", func(t *testing.T) {
 		config := NewTestConfig()
 		config.Consumer.Offsets.AutoCommit.Enable = false
