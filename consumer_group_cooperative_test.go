@@ -3,6 +3,7 @@
 package sarama
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -369,6 +370,21 @@ func (*revocationIgnoringHandler) Cleanup(ConsumerGroupSession) error { return n
 func (h *revocationIgnoringHandler) ConsumeClaim(sess ConsumerGroupSession, _ ConsumerGroupClaim) error {
 	h.entered <- none{}
 	<-sess.Context().Done()
+	return nil
+}
+
+// markingHandler marks offset 42 on each claim it is given.
+type markingHandler struct {
+	marked chan none
+}
+
+func (*markingHandler) Setup(ConsumerGroupSession) error   { return nil }
+func (*markingHandler) Cleanup(ConsumerGroupSession) error { return nil }
+func (h *markingHandler) ConsumeClaim(sess ConsumerGroupSession, claim ConsumerGroupClaim) error {
+	sess.MarkOffset(claim.Topic(), claim.Partition(), 42, "")
+	h.marked <- none{}
+	for range claim.Messages() {
+	}
 	return nil
 }
 
@@ -938,4 +954,78 @@ func TestConsumerGroupCooperativeRejoinErrors(t *testing.T) {
 			closeCooperativeGroup(t, group, consumeDone)
 		})
 	}
+
+	// startMarkingGroup starts a member that marks an offset in generation 1
+	// and commits it only when its session ends.
+	startMarkingGroup := func(t *testing.T, ctx context.Context, config *Config) (*mockCooperativeCoordinator, *offsetCommitCapture, <-chan error) {
+		t.Helper()
+		all := map[string][]int32{topic: {0}}
+		coord := newMockCooperativeCoordinator(t, CooperativeStickyBalanceStrategyName, all, all)
+		capture := &offsetCommitCapture{inner: NewMockOffsetCommitResponse(t)}
+		broker := NewMockBroker(t, 0)
+		t.Cleanup(broker.Close)
+		handlers := cooperativeBrokerHandlers(t, broker, coord, 1)
+		handlers["OffsetCommitRequest"] = capture
+		broker.SetHandlerByMap(handlers)
+
+		config.Consumer.Offsets.AutoCommit.Enable = true
+		config.Consumer.Offsets.AutoCommit.Interval = time.Hour
+		group, err := NewConsumerGroup([]string{broker.Addr()}, "my-group", config)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, group.Close()) })
+
+		h := &markingHandler{marked: make(chan none, 1)}
+		consumeDone := make(chan error, 1)
+		go func() { consumeDone <- group.Consume(ctx, []string{topic}, h) }()
+		assertDoneWithin(t, h.marked, 10*time.Second)
+		return coord, capture, consumeDone
+	}
+
+	requireLastCommit := func(t *testing.T, capture *offsetCommitCapture, generation int32, memberID string) {
+		t.Helper()
+		reqs := capture.requests()
+		require.NotEmpty(t, reqs)
+		last := reqs[len(reqs)-1]
+		require.Equal(t, generation, last.ConsumerGroupGeneration)
+		require.Equal(t, memberID, last.ConsumerID)
+		require.Equal(t, int64(42), last.blocks[topic][0].offset)
+	}
+
+	t.Run("a rejoin canceled after its SyncGroup failed commits in the generation it joined", func(t *testing.T) {
+		config := newConfig(t)
+		config.Consumer.Group.Rebalance.Retry.Backoff = time.Hour
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		coord, capture, consumeDone := startMarkingGroup(t, ctx, config)
+
+		coord.failNextSync(ErrRebalanceInProgress)
+		coord.rebalanceNow()
+		waitForJoins(t, coord, 2)
+		cancel()
+
+		require.ErrorIs(t, waitForConsume(t, consumeDone), context.Canceled)
+		requireLastCommit(t, capture, 2, "m1")
+	})
+
+	t.Run("a rejoin out of retries after its SyncGroup failed commits in the generation it joined", func(t *testing.T) {
+		config := newConfig(t)
+		config.Consumer.Group.Rebalance.Retry.Max = 0
+		coord, capture, consumeDone := startMarkingGroup(t, t.Context(), config)
+
+		coord.failNextSync(ErrRebalanceInProgress)
+		coord.rebalanceNow()
+
+		require.ErrorIs(t, waitForConsume(t, consumeDone), ErrRebalanceInProgress)
+		requireLastCommit(t, capture, 2, "m1")
+	})
+
+	t.Run("a rejoin whose SyncGroup fences the member commits in the generation it held", func(t *testing.T) {
+		coord, capture, consumeDone := startMarkingGroup(t, t.Context(), newConfig(t))
+
+		coord.failNextSync(ErrUnknownMemberId)
+		coord.rebalanceNow()
+
+		require.ErrorIs(t, waitForConsume(t, consumeDone), ErrUnknownMemberId)
+		requireLastCommit(t, capture, 1, "m1")
+	})
 }

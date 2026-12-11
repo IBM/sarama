@@ -69,7 +69,10 @@ func (c *consumerGroup) rejoinCooperative(ctx context.Context, topics []string, 
 	err := sess.offsets.transitionGeneration(func() (int32, string, error) {
 		result, err := c.joinSync(ctx, topics, held, c.config.Consumer.Group.Rebalance.Retry.Max)
 		if err != nil {
-			return 0, "", err
+			// the coordinator fences commits for the generation this member
+			// left when it joined a newer one, so let the final flush use the
+			// joined generation; the member still owns its claims
+			return held.joinedGeneration, held.joinedMemberID, err
 		}
 
 		res = result
