@@ -66,6 +66,9 @@ type Broker struct {
 	throttleDeadline        time.Time
 	throttleNotify          chan struct{}
 	throttleWaitInterrupted bool
+	// counts Close calls that have interrupted throttle waits and are waiting
+	// for b.lock, so Open keeps those waits interrupted
+	pendingCloses int
 }
 
 // SASLMechanism specifies the SASL mechanism the client uses to authenticate with the broker
@@ -380,10 +383,11 @@ func (b *Broker) Close() error {
 	// Wake a send waiting on a broker-provided throttle before acquiring
 	// b.lock. The send owns b.lock while waiting, so acquiring it first would
 	// make Close wait for the complete throttle duration.
-	b.interruptThrottleWaits()
+	b.beginCloseWait()
 
 	b.lock.Lock()
 	defer b.lock.Unlock()
+	b.endCloseWait()
 
 	b.connErr = nil
 	return b.closeLocked()
@@ -2098,9 +2102,8 @@ func (b *Broker) waitIfThrottled() error {
 	}
 }
 
-// interruptThrottleWaits interrupts active throttle waits for the current connection
-// while preserving the deadline for a subsequent connection. It must be called
-// before Close attempts to acquire b.lock.
+// interruptThrottleWaits interrupts waits on the current connection and
+// preserves the throttle deadline for the next Open. The caller must hold b.lock.
 func (b *Broker) interruptThrottleWaits() {
 	b.throttleLock.Lock()
 	defer b.throttleLock.Unlock()
@@ -2109,13 +2112,32 @@ func (b *Broker) interruptThrottleWaits() {
 	b.notifyThrottleWaitersLocked()
 }
 
-// enableThrottleWaits enables throttle waits for a newly opened connection without
-// discarding the remaining broker-provided throttle duration.
+// beginCloseWait interrupts throttle waits before Close waits for b.lock.
+// A concurrent Open must keep those waits interrupted.
+func (b *Broker) beginCloseWait() {
+	b.throttleLock.Lock()
+	defer b.throttleLock.Unlock()
+
+	b.pendingCloses++
+	b.throttleWaitInterrupted = true
+	b.notifyThrottleWaitersLocked()
+}
+
+// endCloseWait records that this Close has acquired b.lock.
+func (b *Broker) endCloseWait() {
+	b.throttleLock.Lock()
+	defer b.throttleLock.Unlock()
+
+	b.pendingCloses--
+}
+
+// enableThrottleWaits lets sends wait on the existing throttle deadline
+// unless a Close is still waiting for b.lock.
 func (b *Broker) enableThrottleWaits() {
 	b.throttleLock.Lock()
 	defer b.throttleLock.Unlock()
 
-	b.throttleWaitInterrupted = false
+	b.throttleWaitInterrupted = b.pendingCloses > 0
 	b.notifyThrottleWaitersLocked()
 }
 
