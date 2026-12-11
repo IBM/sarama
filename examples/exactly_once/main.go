@@ -102,6 +102,8 @@ func main() {
 		producerConfig.Net.MaxOpenRequests = 1
 		producerConfig.Producer.RequiredAcks = sarama.WaitForAll
 		producerConfig.Producer.Idempotent = true
+		// Errors() is never read; CommitTxn reports failed produces
+		producerConfig.Producer.Return.Errors = false
 		producerConfig.Producer.Transaction.ID = "sarama"
 		return producerConfig
 	})
