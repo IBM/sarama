@@ -1266,6 +1266,8 @@ func newCapturingOffsetManager(t *testing.T, autoCommit bool) (*offsetManager, *
 	t.Helper()
 	config := NewTestConfig()
 	config.Consumer.Offsets.AutoCommit.Enable = autoCommit
+	// only the test's own commits may reach the capture
+	config.Consumer.Offsets.AutoCommit.Interval = time.Hour
 	capture := &offsetCommitCapture{inner: NewMockOffsetCommitResponse(t)}
 	om, _, _ := initHandledOffsetManager(t, config, capture)
 	return om, capture
