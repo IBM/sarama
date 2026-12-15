@@ -118,7 +118,7 @@ func listOffsetsAndValidate(
 		if result == nil {
 			t.Fatalf("missing %s result for %s/%d", label, topic, partition)
 		}
-		if !errors.Is(result.Err, ErrNoError) {
+		if result.Err != nil {
 			t.Fatalf("unexpected %s error for %s/%d: %v", label, topic, partition, result.Err)
 		}
 		if result.Offset != expectedOffset {

@@ -2633,26 +2633,43 @@ func mockMetadataFor(t *testing.T, controller *MockBroker, brokers ...*MockBroke
 func TestListOffsets(t *testing.T) {
 	const topic = "my-topic"
 
-	t.Run("returns offsets from a single broker", func(t *testing.T) {
+	t.Run("returns offsets and partition errors from a single broker", func(t *testing.T) {
 		const partition = int32(0)
+		const failedPartition = int32(1)
 		const timestamp = int64(1690000000000)
 		const expectedOffset = int64(42)
 
 		broker := newMockBroker(t, 1)
-		broker.SetHandlerByMap(map[string]MockResponse{
-			"OffsetRequest":   NewMockOffsetResponse(t).SetOffset(topic, partition, timestamp, expectedOffset),
-			"MetadataRequest": mockMetadataFor(t, broker).SetLeader(topic, partition, broker.BrokerID()),
+		metadata := mockMetadataFor(t, broker).
+			SetLeader(topic, partition, broker.BrokerID()).
+			SetLeader(topic, failedPartition, broker.BrokerID())
+		offsets := NewMockOffsetResponse(t).
+			SetOffset(topic, partition, timestamp, expectedOffset).
+			SetOffset(topic, failedPartition, timestamp, -1)
+		broker.SetHandlerFuncByMap(map[string]requestHandlerFunc{
+			"MetadataRequest": func(r *request) encoderWithHeader { return metadata.For(r.body) },
+			"OffsetRequest": func(r *request) encoderWithHeader {
+				resp := offsets.For(r.body).(*OffsetResponse)
+				if block := resp.GetBlock(topic, failedPartition); block != nil {
+					block.Err = ErrNotLeaderForPartition
+				}
+				return resp
+			},
 		})
 
 		result, err := newTestAdmin(t, broker).ListOffsets(map[string]map[int32]int64{
-			topic: {partition: timestamp},
+			topic: {partition: timestamp, failedPartition: timestamp},
 		}, nil)
 		require.NoError(t, err)
 
 		info := result[topic][partition]
 		require.NotNil(t, info)
-		assert.Equal(t, ErrNoError, info.Err)
+		require.NoError(t, info.Err)
 		assert.Equal(t, expectedOffset, info.Offset)
+
+		failed := result[topic][failedPartition]
+		require.NotNil(t, failed)
+		assert.ErrorIs(t, failed.Err, ErrNotLeaderForPartition)
 	})
 
 	t.Run("returns offsets from a v0 response", func(t *testing.T) {
@@ -2672,7 +2689,7 @@ func TestListOffsets(t *testing.T) {
 
 		info := result[topic][partition]
 		require.NotNil(t, info)
-		assert.Equal(t, ErrNoError, info.Err)
+		require.NoError(t, info.Err)
 		assert.Equal(t, expectedOffset, info.Offset)
 	})
 
@@ -2757,7 +2774,7 @@ func TestListOffsets(t *testing.T) {
 
 		known := result[topic][knownPartition]
 		require.NotNil(t, known)
-		assert.Equal(t, ErrNoError, known.Err)
+		require.NoError(t, known.Err)
 		assert.Equal(t, expectedOffset, known.Offset)
 
 		missing := result[topic][missingPartition]
