@@ -2893,6 +2893,28 @@ func TestAlterConsumerGroupOffsets(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, ErrNoError, response.Errors[topic][partition])
 	})
+
+	t.Run("returns ErrIncompleteResponse when the response omits a partition", func(t *testing.T) {
+		const omitted = int32(1)
+		partial := &OffsetCommitResponse{Version: 6}
+		partial.AddError(topic, partition, ErrNoError)
+		broker := newMockBroker(t, 1)
+		broker.SetHandlerByMap(map[string]MockResponse{
+			"OffsetCommitRequest":    NewMockWrapper(partial),
+			"FindCoordinatorRequest": NewMockFindCoordinatorResponse(t).SetCoordinator(CoordinatorGroup, group, broker),
+			"MetadataRequest":        mockMetadataFor(t, broker),
+		})
+
+		response, err := newTestAdmin(t, broker).AlterConsumerGroupOffsets(group, map[string]map[int32]OffsetAndMetadata{
+			topic: {
+				partition: {Offset: 100, LeaderEpoch: -1},
+				omitted:   {Offset: 200, LeaderEpoch: -1},
+			},
+		}, nil)
+		require.ErrorIs(t, err, ErrIncompleteResponse)
+		require.NotNil(t, response)
+		assert.Equal(t, partial.Errors, response.Errors)
+	})
 }
 
 func TestDeleteConsumerGroup(t *testing.T) {

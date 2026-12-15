@@ -214,6 +214,14 @@ func (ca *clusterAdmin) AlterConsumerGroupOffsets(group string, offsets map[stri
 			}
 		}
 
+		for topic, topicOffsets := range offsets {
+			for partition := range topicOffsets {
+				if _, ok := response.Errors[topic][partition]; !ok {
+					return ErrIncompleteResponse
+				}
+			}
+		}
+
 		return nil
 	})
 
