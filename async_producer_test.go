@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -376,6 +377,23 @@ func TestAsyncProducerCloseFlushesPartialBatch(t *testing.T) {
 		assert.Fail(t, "Close waited for the flush triggers")
 		require.NoError(t, <-closed)
 	}
+}
+
+func TestAsyncProducerCloseTwice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		producer, err := NewAsyncProducerFromClient(&stubLeaderClient{cfg: NewTestConfig()})
+		require.NoError(t, err)
+
+		producer.AsyncClose()
+		closed := make(chan error, 2)
+		for range 2 {
+			go func() { closed <- producer.Close() }()
+		}
+		for range 2 {
+			require.NoError(t, <-closed)
+		}
+		require.NoError(t, producer.Close())
+	})
 }
 
 func TestAsyncProducerMultipleBrokers(t *testing.T) {

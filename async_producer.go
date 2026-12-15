@@ -582,7 +582,9 @@ func (p *asyncProducer) Close() error {
 }
 
 func (p *asyncProducer) AsyncClose() {
-	go withRecover(p.shutdown)
+	if p.closed.CompareAndSwap(false, true) {
+		go withRecover(p.shutdown)
+	}
 }
 
 // singleton
@@ -1721,7 +1723,7 @@ func (p *asyncProducer) retryHandler() {
 
 func (p *asyncProducer) shutdown() {
 	Logger.Println("Producer shutting down.")
-	if p.done != nil && p.closed.CompareAndSwap(false, true) {
+	if p.done != nil {
 		close(p.done)
 	}
 	p.inFlight.Add(1)
