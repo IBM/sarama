@@ -348,7 +348,7 @@ func (om *offsetManager) flushToBrokerFor(targets partitionTargets) {
 	}
 
 	broker.handleThrottledResponse(resp)
-	om.handleResponse(broker, req, resp, versions)
+	om.handleResponse(broker, resp, versions)
 }
 
 func sendOffsetCommit(coordinator *Broker, req *OffsetCommitRequest) (*OffsetCommitResponse, *responsePromise, error) {
@@ -403,32 +403,27 @@ func (om *offsetManager) constructRequestFor(targets partitionTargets) (*OffsetC
 	return nil, nil
 }
 
-func (om *offsetManager) handleResponse(broker *Broker, req *OffsetCommitRequest, resp *OffsetCommitResponse, versions map[*partitionOffsetManager]uint64) {
+func (om *offsetManager) handleResponse(broker *Broker, resp *OffsetCommitResponse, versions map[*partitionOffsetManager]uint64) {
 	// release coordinator after dropping pomsLock to avoid lock inversion (#3191)
 	shouldRelease := false
 
 	om.pomsLock.RLock()
 	for _, topicManagers := range om.poms {
 		for _, pom := range topicManagers {
-			if req.blocks[pom.topic] == nil || req.blocks[pom.topic][pom.partition] == nil {
+			version, ok := versions[pom]
+			if !ok {
 				continue
 			}
 
-			var err KError
-			var ok bool
-
-			if resp.Errors[pom.topic] == nil {
-				pom.handleError(ErrIncompleteResponse)
-				continue
-			}
-			if err, ok = resp.Errors[pom.topic][pom.partition]; !ok {
+			err, ok := resp.Errors[pom.topic][pom.partition]
+			if !ok {
 				pom.handleError(ErrIncompleteResponse)
 				continue
 			}
 
 			switch err {
 			case ErrNoError:
-				pom.updateCommitted(versions[pom])
+				pom.updateCommitted(version)
 			case ErrNotLeaderForPartition, ErrLeaderNotAvailable,
 				ErrConsumerCoordinatorNotAvailable, ErrNotCoordinatorForConsumer:
 				// not a critical error, we just need to redispatch

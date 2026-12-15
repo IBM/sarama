@@ -1173,6 +1173,34 @@ func TestPartitionOffsetManagerClose(t *testing.T) {
 		require.Same(t, replacement, om.findPOM("my_topic", 0))
 	})
 
+	t.Run("reports commit errors only to participating POMs", func(t *testing.T) {
+		config := NewTestConfig()
+		config.Consumer.Offsets.AutoCommit.Enable = false
+		config.Consumer.Return.Errors = true
+		om, _, _ := initHandledOffsetManager(t, config, NewMockOffsetCommitResponse(t))
+
+		old, err := om.ManagePartition("my_topic", 0)
+		require.NoError(t, err)
+		old.MarkOffset(100, "")
+		participant, err := om.ManagePartition("my_topic", 1)
+		require.NoError(t, err)
+		participant.MarkOffset(100, "")
+		req, versions := om.constructRequestFor(nil)
+		require.NotNil(t, req)
+
+		require.NoError(t, old.Close())
+		replacement, err := om.ManagePartition("my_topic", 0)
+		require.NoError(t, err)
+
+		resp := &OffsetCommitResponse{Version: req.Version}
+		resp.AddError("my_topic", 0, ErrOffsetMetadataTooLarge)
+		resp.AddError("my_topic", 1, ErrOffsetMetadataTooLarge)
+		om.handleResponse(nil, resp, versions)
+		require.Len(t, participant.Errors(), 1)
+		require.ErrorIs(t, <-participant.Errors(), ErrOffsetMetadataTooLarge)
+		assert.Empty(t, replacement.Errors())
+	})
+
 	t.Run("returns the errors of a commit blocked on a full channel", func(t *testing.T) {
 		config := NewTestConfig()
 		config.ChannelBufferSize = 1
