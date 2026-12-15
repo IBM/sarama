@@ -2,6 +2,7 @@ package sarama
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,13 +270,24 @@ func (t *transactionManager) getAndAddSequenceNumbers(topic string, partition in
 	return t.producerID, t.producerEpoch, first
 }
 
-func (t *transactionManager) bumpEpoch() {
+// bumpEpoch moves to the next epoch and restarts every sequence. It reports
+// false, changing nothing, when the epoch is exhausted.
+func (t *transactionManager) bumpEpoch() bool {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
-	t.producerEpoch++
-	for k := range t.sequenceNumbers {
-		t.sequenceNumbers[k] = 0
+	if t.producerEpoch == math.MaxInt16 {
+		return false
 	}
+	t.producerEpoch++
+	clear(t.sequenceNumbers)
+	return true
+}
+
+func (t *transactionManager) resetProducerID(producerID int64, producerEpoch int16) {
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
+	t.producerID, t.producerEpoch = producerID, producerEpoch
+	clear(t.sequenceNumbers)
 }
 
 func (t *transactionManager) getProducerID() (int64, int16) {

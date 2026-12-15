@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1747,19 +1746,21 @@ func (p *asyncProducer) shutdown() {
 }
 
 func (p *asyncProducer) bumpIdempotentProducerEpoch() {
-	_, epoch := p.txnmgr.getProducerID()
-	if epoch == math.MaxInt16 {
-		Logger.Println("producer/txnmanager epoch exhausted, requesting new producer ID")
-		txnmgr, err := newTransactionManager(p.conf, p.client)
-		if err != nil {
-			Logger.Println(err)
-			return
-		}
+	// only one broker producer may request a new ID for an exhausted epoch
+	p.txLock.Lock()
+	defer p.txLock.Unlock()
 
-		p.txnmgr = txnmgr
-	} else {
-		p.txnmgr.bumpEpoch()
+	if p.txnmgr.bumpEpoch() {
+		return
 	}
+	Logger.Println("producer/txnmanager epoch exhausted, requesting new producer ID")
+	txnmgr, err := newTransactionManager(p.conf, p.client)
+	if err != nil {
+		Logger.Println(err)
+		return
+	}
+	// p.txnmgr is read without a lock, so the pointer must not change
+	p.txnmgr.resetProducerID(txnmgr.getProducerID())
 }
 
 func (p *asyncProducer) maybeTransitionToErrorState(err error) error {
