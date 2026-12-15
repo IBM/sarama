@@ -3,6 +3,7 @@
 package sarama
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -789,7 +790,8 @@ func TestPartitionOffsetManagerResetOffset(t *testing.T) {
 		config := NewTestConfig()
 		config.Consumer.Offsets.AutoCommit.Enable = false
 		capture := &offsetCommitCapture{inner: NewMockOffsetCommitResponse(t)}
-		gate := &gatedResponse{inner: capture, entered: make(chan none), release: make(chan none)}
+		ctx, release := context.WithCancel(t.Context())
+		gate := &gatedResponse{inner: capture, entered: make(chan none), release: ctx.Done()}
 		om, _, _ := initHandledOffsetManager(t, config, gate)
 
 		pom, err := om.ManagePartition("my_topic", 0)
@@ -815,7 +817,7 @@ func TestPartitionOffsetManagerResetOffset(t *testing.T) {
 		}, 5*time.Second, time.Millisecond)
 
 		pom.ResetOffset(10, "")
-		close(gate.release)
+		release()
 		<-first
 		<-second
 
@@ -1447,7 +1449,8 @@ func TestOffsetManagerTransitionGeneration(t *testing.T) {
 		config := NewTestConfig()
 		config.Consumer.Offsets.AutoCommit.Enable = false
 		capture := &offsetCommitCapture{inner: NewMockOffsetCommitResponse(t)}
-		gate := &gatedResponse{inner: capture, entered: make(chan none), release: make(chan none)}
+		ctx, release := context.WithCancel(t.Context())
+		gate := &gatedResponse{inner: capture, entered: make(chan none), release: ctx.Done()}
 		om, _, _ := initHandledOffsetManager(t, config, gate)
 
 		pom, err := om.ManagePartition("my_topic", 0)
@@ -1476,7 +1479,7 @@ func TestOffsetManagerTransitionGeneration(t *testing.T) {
 			}
 		}, 150*time.Millisecond, 20*time.Millisecond)
 
-		close(gate.release)
+		release()
 		<-commitDone
 		require.NoError(t, <-genDone)
 
@@ -1638,7 +1641,7 @@ type gatedResponse struct {
 	inner   MockResponse
 	once    sync.Once
 	entered chan none
-	release chan none
+	release <-chan struct{}
 }
 
 func (g *gatedResponse) For(reqBody versionedDecoder) encoderWithHeader {
