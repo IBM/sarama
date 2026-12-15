@@ -1415,22 +1415,20 @@ func TestClusterAdminIncrementalAlterConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var value string
 	entries := make(map[string]IncrementalAlterConfigsEntry)
-	value = "60000"
 	entries["retention.ms"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationSet,
-		Value:     &value,
+		Value:     new("60000"),
 	}
-	value = "1073741824"
 	entries["segment.bytes"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationDelete,
-		Value:     &value,
+		Value:     new("1073741824"),
 	}
 	err = admin.IncrementalAlterConfig(TopicResource, "my_topic", entries, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAlteredConfigValue(t, seedBroker, TopicResource, "retention.ms", "60000")
 
 	err = admin.Close()
 	if err != nil {
@@ -1459,17 +1457,14 @@ func TestClusterAdminIncrementalAlterConfigWithErrorCode(t *testing.T) {
 		_ = admin.Close()
 	}()
 
-	var value string
 	entries := make(map[string]IncrementalAlterConfigsEntry)
-	value = "60000"
 	entries["retention.ms"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationSet,
-		Value:     &value,
+		Value:     new("60000"),
 	}
-	value = "1073741824"
 	entries["segment.bytes"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationDelete,
-		Value:     &value,
+		Value:     new("1073741824"),
 	}
 	err = admin.IncrementalAlterConfig(TopicResource, "my_topic", entries, false)
 	if err == nil {
@@ -1478,6 +1473,7 @@ func TestClusterAdminIncrementalAlterConfigWithErrorCode(t *testing.T) {
 	if !errors.Is(err, ErrInvalidConfig) {
 		t.Fatal(errors.New("ErrorCode present but not wrapped into returned error"))
 	}
+	assertAlteredConfigValue(t, seedBroker, TopicResource, "retention.ms", "60000")
 }
 
 func TestClusterAdminIncrementalAlterBrokerConfig(t *testing.T) {
@@ -1511,17 +1507,14 @@ func TestClusterAdminIncrementalAlterBrokerConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var value string
 	entries := make(map[string]IncrementalAlterConfigsEntry)
-	value = "3"
 	entries["min.insync.replicas"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationSet,
-		Value:     &value,
+		Value:     new("3"),
 	}
-	value = "2"
 	entries["log.cleaner.threads"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationDelete,
-		Value:     &value,
+		Value:     new("2"),
 	}
 
 	for _, resourceType := range []ConfigResourceType{BrokerResource, BrokerLoggerResource} {
@@ -1534,12 +1527,32 @@ func TestClusterAdminIncrementalAlterBrokerConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertAlteredConfigValue(t, configBroker, resourceType, "min.insync.replicas", "3")
 	}
 
 	err = admin.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func assertAlteredConfigValue(t *testing.T, broker *MockBroker, resourceType ConfigResourceType, key, want string) {
+	t.Helper()
+	for _, exchange := range broker.History() {
+		req, ok := exchange.Request.(*IncrementalAlterConfigsRequest)
+		if !ok {
+			continue
+		}
+		for _, resource := range req.Resources {
+			if resource.Type == resourceType {
+				value := resource.ConfigEntries[key].Value
+				require.NotNil(t, value, key)
+				assert.Equal(t, want, *value, key)
+				return
+			}
+		}
+	}
+	t.Errorf("no incremental alter request for %v", resourceType)
 }
 
 func TestClusterAdminCreateAcl(t *testing.T) {
