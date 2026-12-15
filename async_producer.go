@@ -117,8 +117,6 @@ type asyncProducer struct {
 	// mirroring Kafka's RecordAccumulator.
 	muter *partitionMuter
 
-	// done is closed on shutdown so a retryBatch goroutine blocked handing a muted
-	// batch to a broker can release the mute and fail instead of waiting forever.
 	done   chan struct{}
 	closed atomic.Bool
 
@@ -1040,6 +1038,7 @@ func (p *asyncProducer) newBrokerProducer(broker *Broker) *brokerProducer {
 	var (
 		input     = make(chan *ProducerMessage)
 		bridge    = make(chan *produceSet)
+		stopped   = make(chan struct{})
 		pending   = make(chan *brokerProducerResponse)
 		responses = make(chan *brokerProducerResponse)
 	)
@@ -1049,6 +1048,7 @@ func (p *asyncProducer) newBrokerProducer(broker *Broker) *brokerProducer {
 		broker:            broker,
 		input:             input,
 		output:            bridge,
+		bridgeStopped:     stopped,
 		responses:         responses,
 		accumulatingBatch: newProduceSet(p),
 		currentRetries:    make(map[string]map[int32]error),
@@ -1057,6 +1057,7 @@ func (p *asyncProducer) newBrokerProducer(broker *Broker) *brokerProducer {
 
 	// minimal bridge to make the network response `select`able
 	go withRecover(func() {
+		defer close(stopped)
 		// Use a wait group to know if we still have in flight requests
 		var wg sync.WaitGroup
 
@@ -1174,10 +1175,11 @@ type brokerProducer struct {
 	parent *asyncProducer
 	broker *Broker
 
-	input     chan *ProducerMessage
-	output    chan<- *produceSet
-	responses <-chan *brokerProducerResponse
-	abandoned chan struct{}
+	input         chan *ProducerMessage
+	output        chan<- *produceSet
+	bridgeStopped <-chan struct{}
+	responses     <-chan *brokerProducerResponse
+	abandoned     chan struct{}
 
 	accumulatingBatch *produceSet
 	flushingBatch     *produceSet // batch that has been muted and is ready to send
@@ -1640,10 +1642,11 @@ func (p *asyncProducer) retryBatch(topic string, partition int32, pSet *partitio
 	}
 	bp := p.getBrokerProducer(leader)
 	defer p.unrefBrokerProducer(leader, bp)
+	// the broker reference keeps output open, but a recovered panic can stop the bridge
 	select {
 	case bp.output <- produceSet:
-	case <-p.done:
-		p.returnErrors(pSet.msgs, ErrShuttingDown)
+	case <-bp.bridgeStopped:
+		p.returnErrors(pSet.msgs, retryErr)
 		p.muter.unmute(produceSet)
 	}
 }
