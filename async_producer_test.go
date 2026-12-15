@@ -3016,78 +3016,96 @@ func TestTxnProduceBumpEpoch(t *testing.T) {
 }
 
 func TestTxnProduceRecordWithCommit(t *testing.T) {
-	broker := NewMockBroker(t, 1)
-	defer broker.Close()
+	for name, flushMessages := range map[string]int{
+		"flushing as fast as possible":            0,
+		"with fewer messages than Flush.Messages": 5,
+	} {
+		t.Run(name, func(t *testing.T) {
+			broker := NewMockBroker(t, 1)
+			defer broker.Close()
 
-	config := NewTestConfig()
-	config.Producer.Idempotent = true
-	config.Producer.Transaction.ID = "test"
-	config.Version = V0_11_0_0
-	config.Producer.RequiredAcks = WaitForAll
-	config.Net.MaxOpenRequests = 1
+			config := NewTestConfig()
+			config.Producer.Idempotent = true
+			config.Producer.Transaction.ID = "test"
+			config.Version = V0_11_0_0
+			config.Producer.RequiredAcks = WaitForAll
+			config.Net.MaxOpenRequests = 1
+			config.Producer.Flush.Messages = flushMessages
 
-	metadataLeader := new(MetadataResponse)
-	metadataLeader.Version = 4
-	metadataLeader.ControllerID = broker.brokerID
-	metadataLeader.AddBroker(broker.Addr(), broker.BrokerID())
-	metadataLeader.AddTopic("test-topic", ErrNoError)
-	metadataLeader.AddTopicPartition("test-topic", 0, broker.BrokerID(), nil, nil, nil, ErrNoError)
-	broker.Returns(metadataLeader)
+			metadataLeader := new(MetadataResponse)
+			metadataLeader.Version = 4
+			metadataLeader.ControllerID = broker.brokerID
+			metadataLeader.AddBroker(broker.Addr(), broker.BrokerID())
+			metadataLeader.AddTopic("test-topic", ErrNoError)
+			metadataLeader.AddTopicPartition("test-topic", 0, broker.BrokerID(), nil, nil, nil, ErrNoError)
+			broker.Returns(metadataLeader)
 
-	client, err := NewClient([]string{broker.Addr()}, config)
-	require.NoError(t, err)
-	defer client.Close()
+			client, err := NewClient([]string{broker.Addr()}, config)
+			require.NoError(t, err)
+			defer client.Close()
 
-	findCoordinatorResponse := FindCoordinatorResponse{
-		Coordinator: client.Brokers()[0],
-		Err:         ErrNoError,
-		Version:     1,
-	}
-	broker.Returns(&findCoordinatorResponse)
+			findCoordinatorResponse := FindCoordinatorResponse{
+				Coordinator: client.Brokers()[0],
+				Err:         ErrNoError,
+				Version:     1,
+			}
+			broker.Returns(&findCoordinatorResponse)
 
-	producerIdResponse := &InitProducerIDResponse{
-		Err:           ErrNoError,
-		ProducerID:    1,
-		ProducerEpoch: 0,
-	}
-	broker.Returns(producerIdResponse)
+			producerIdResponse := &InitProducerIDResponse{
+				Err:           ErrNoError,
+				ProducerID:    1,
+				ProducerEpoch: 0,
+			}
+			broker.Returns(producerIdResponse)
 
-	ap, err := NewAsyncProducerFromClient(client)
-	producer := ap.(*asyncProducer)
-	require.NoError(t, err)
-	defer ap.Close()
+			producer, err := NewAsyncProducerFromClient(client)
+			require.NoError(t, err)
+			defer producer.Close()
 
-	addPartitionsToTxnResponse := &AddPartitionsToTxnResponse{
-		Errors: map[string][]*PartitionError{
-			"test-topic": {
-				{
-					Partition: 0,
+			addPartitionsToTxnResponse := &AddPartitionsToTxnResponse{
+				Errors: map[string][]*PartitionError{
+					"test-topic": {
+						{
+							Partition: 0,
+						},
+					},
 				},
-			},
-		},
+			}
+			broker.Returns(addPartitionsToTxnResponse)
+
+			produceResponse := new(ProduceResponse)
+			produceResponse.Version = 3
+			produceResponse.AddTopicPartition("test-topic", 0, ErrNoError)
+			broker.Returns(produceResponse)
+
+			endTxnResponse := &EndTxnResponse{
+				Err: ErrNoError,
+			}
+			broker.Returns(endTxnResponse)
+
+			require.Equal(t, ProducerTxnFlagReady, producer.TxnStatus())
+
+			err = producer.BeginTxn()
+			require.NoError(t, err)
+			require.Equal(t, ProducerTxnFlagInTransaction, producer.TxnStatus())
+
+			producer.Input() <- &ProducerMessage{Topic: "test-topic", Key: nil, Value: StringEncoder(TestMessage)}
+			committed := make(chan error, 1)
+			go func() { committed <- producer.CommitTxn() }()
+			select {
+			case err := <-committed:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				require.Fail(t, "CommitTxn waited for the flush triggers")
+			}
+			assert.Equal(t, ProducerTxnFlagReady, producer.TxnStatus())
+
+			history := broker.History()
+			require.GreaterOrEqual(t, len(history), 2)
+			require.IsType(t, &ProduceRequest{}, history[len(history)-2].Request)
+			assert.IsType(t, &EndTxnRequest{}, history[len(history)-1].Request)
+		})
 	}
-	broker.Returns(addPartitionsToTxnResponse)
-
-	produceResponse := new(ProduceResponse)
-	produceResponse.Version = 3
-	produceResponse.AddTopicPartition("test-topic", 0, ErrNoError)
-	broker.Returns(produceResponse)
-
-	endTxnResponse := &EndTxnResponse{
-		Err: ErrNoError,
-	}
-	broker.Returns(endTxnResponse)
-
-	require.Equal(t, ProducerTxnFlagReady, producer.txnmgr.status)
-
-	err = producer.BeginTxn()
-	require.NoError(t, err)
-	require.Equal(t, ProducerTxnFlagInTransaction, producer.txnmgr.status)
-
-	producer.Input() <- &ProducerMessage{Topic: "test-topic", Key: nil, Value: StringEncoder(TestMessage)}
-	err = producer.CommitTxn()
-	require.NoError(t, err)
-	require.Equal(t, ProducerTxnFlagReady, producer.txnmgr.status)
 }
 
 func TestTxnProduceBatchAddPartition(t *testing.T) {
@@ -3213,6 +3231,8 @@ func TestTxnProduceRecordWithAbort(t *testing.T) {
 	config.Version = V0_11_0_0
 	config.Producer.RequiredAcks = WaitForAll
 	config.Net.MaxOpenRequests = 1
+	config.Producer.Flush.Messages = 5
+	config.Producer.Flush.Frequency = time.Minute
 
 	metadataLeader := new(MetadataResponse)
 	metadataLeader.Version = 4
@@ -3240,10 +3260,9 @@ func TestTxnProduceRecordWithAbort(t *testing.T) {
 	}
 	broker.Returns(producerIdResponse)
 
-	ap, err := NewAsyncProducerFromClient(client)
-	producer := ap.(*asyncProducer)
+	producer, err := NewAsyncProducerFromClient(client)
 	require.NoError(t, err)
-	defer ap.Close()
+	defer producer.Close()
 
 	broker.Returns(&AddPartitionsToTxnResponse{
 		Errors: map[string][]*PartitionError{
@@ -3266,16 +3285,22 @@ func TestTxnProduceRecordWithAbort(t *testing.T) {
 	}
 	broker.Returns(endTxnResponse)
 
-	require.Equal(t, ProducerTxnFlagReady, producer.txnmgr.status)
+	require.Equal(t, ProducerTxnFlagReady, producer.TxnStatus())
 
 	err = producer.BeginTxn()
 	require.NoError(t, err)
-	require.Equal(t, ProducerTxnFlagInTransaction, producer.txnmgr.status)
+	require.Equal(t, ProducerTxnFlagInTransaction, producer.TxnStatus())
 
 	producer.Input() <- &ProducerMessage{Topic: "test-topic", Key: nil, Value: StringEncoder(TestMessage)}
-	err = producer.AbortTxn()
-	require.NoError(t, err)
-	require.Equal(t, ProducerTxnFlagReady, producer.txnmgr.status)
+	aborted := make(chan error, 1)
+	go func() { aborted <- producer.AbortTxn() }()
+	select {
+	case err := <-aborted:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "AbortTxn waited for the flush timer")
+	}
+	require.Equal(t, ProducerTxnFlagReady, producer.TxnStatus())
 }
 
 func TestTxnCanAbort(t *testing.T) {
