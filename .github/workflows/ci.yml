@@ -101,3 +101,20 @@ jobs:
         $(go tool cover -func=profile.out | sed -E -e 's/[[:space:]]+/|/g' -e 's/$/|/g' -e 's/^/|/g')
         </details>
         EOF
+    - name: Upload coverage profile
+      if: matrix.go-version == 'stable'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: coverage-profile-unit
+        path: profile.out
+        retention-days: 1
+        if-no-files-found: error
+  coverage:
+    name: Coverage
+    needs: test
+    permissions:
+      contents: read # for actions/checkout to fetch code
+      code-quality: write # for actions/upload-code-coverage to upload the report
+    uses: ./.github/workflows/coverage.yml
+    with:
+      name: unit

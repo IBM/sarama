@@ -1,0 +1,67 @@
+name: Coverage
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: Suffix of the coverage-profile-* artifacts to report on, also used as the report label
+        required: true
+        type: string
+
+permissions:
+  contents: read # for actions/checkout to fetch code
+
+env:
+  # Use the Go toolchain installed by setup-go
+  GOTOOLCHAIN: local
+  # renovate: datasource=github-releases depName=boumenot/gocover-cobertura
+  GOCOVER_COBERTURA_VERSION: v1.6.0
+
+jobs:
+  convert:
+    name: Convert ${{ inputs.name }} coverage to Cobertura
+    # the upload action skips merge queue and fork runs, so there is nothing to convert for
+    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+    # gocover-cobertura reads the sources to map blocks to functions
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Setup Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+    - name: Download coverage profiles
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: coverage-profile-${{ inputs.name }}*
+        path: _coverage
+    - name: Convert to Cobertura
+      run: |
+        # a profile may only have one mode line; counts for repeated blocks are summed by the converter
+        awk 'NR==1 || !/^mode:/' _coverage/*/profile.out > _coverage/profile.out
+        go run "github.com/boumenot/gocover-cobertura@${GOCOVER_COBERTURA_VERSION}" < _coverage/profile.out > _coverage/cobertura.xml
+    - name: Upload Cobertura report
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: coverage-cobertura-${{ inputs.name }}
+        path: _coverage/cobertura.xml
+        retention-days: 1
+        if-no-files-found: error
+  upload:
+    name: Upload ${{ inputs.name }} coverage
+    needs: convert
+    runs-on: ubuntu-latest
+    permissions:
+      code-quality: write # for actions/upload-code-coverage to upload the report
+    steps:
+    - name: Download Cobertura report
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: coverage-cobertura-${{ inputs.name }}
+    - name: Upload coverage report
+      uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1.4.4
+      with:
+        file: cobertura.xml
+        language: Go
+        label: code-coverage/${{ inputs.name }}
