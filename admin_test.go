@@ -1415,22 +1415,20 @@ func TestClusterAdminIncrementalAlterConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var value string
 	entries := make(map[string]IncrementalAlterConfigsEntry)
-	value = "60000"
 	entries["retention.ms"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationSet,
-		Value:     &value,
+		Value:     new("60000"),
 	}
-	value = "1073741824"
 	entries["segment.bytes"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationDelete,
-		Value:     &value,
+		Value:     new("1073741824"),
 	}
 	err = admin.IncrementalAlterConfig(TopicResource, "my_topic", entries, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAlteredConfigValue(t, seedBroker, TopicResource, "retention.ms", "60000")
 
 	err = admin.Close()
 	if err != nil {
@@ -1459,17 +1457,14 @@ func TestClusterAdminIncrementalAlterConfigWithErrorCode(t *testing.T) {
 		_ = admin.Close()
 	}()
 
-	var value string
 	entries := make(map[string]IncrementalAlterConfigsEntry)
-	value = "60000"
 	entries["retention.ms"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationSet,
-		Value:     &value,
+		Value:     new("60000"),
 	}
-	value = "1073741824"
 	entries["segment.bytes"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationDelete,
-		Value:     &value,
+		Value:     new("1073741824"),
 	}
 	err = admin.IncrementalAlterConfig(TopicResource, "my_topic", entries, false)
 	if err == nil {
@@ -1478,6 +1473,7 @@ func TestClusterAdminIncrementalAlterConfigWithErrorCode(t *testing.T) {
 	if !errors.Is(err, ErrInvalidConfig) {
 		t.Fatal(errors.New("ErrorCode present but not wrapped into returned error"))
 	}
+	assertAlteredConfigValue(t, seedBroker, TopicResource, "retention.ms", "60000")
 }
 
 func TestClusterAdminIncrementalAlterBrokerConfig(t *testing.T) {
@@ -1511,17 +1507,14 @@ func TestClusterAdminIncrementalAlterBrokerConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var value string
 	entries := make(map[string]IncrementalAlterConfigsEntry)
-	value = "3"
 	entries["min.insync.replicas"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationSet,
-		Value:     &value,
+		Value:     new("3"),
 	}
-	value = "2"
 	entries["log.cleaner.threads"] = IncrementalAlterConfigsEntry{
 		Operation: IncrementalAlterConfigsOperationDelete,
-		Value:     &value,
+		Value:     new("2"),
 	}
 
 	for _, resourceType := range []ConfigResourceType{BrokerResource, BrokerLoggerResource} {
@@ -1534,12 +1527,32 @@ func TestClusterAdminIncrementalAlterBrokerConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertAlteredConfigValue(t, configBroker, resourceType, "min.insync.replicas", "3")
 	}
 
 	err = admin.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func assertAlteredConfigValue(t *testing.T, broker *MockBroker, resourceType ConfigResourceType, key, want string) {
+	t.Helper()
+	for _, exchange := range broker.History() {
+		req, ok := exchange.Request.(*IncrementalAlterConfigsRequest)
+		if !ok {
+			continue
+		}
+		for _, resource := range req.Resources {
+			if resource.Type == resourceType {
+				value := resource.ConfigEntries[key].Value
+				require.NotNil(t, value, key)
+				assert.Equal(t, want, *value, key)
+				return
+			}
+		}
+	}
+	t.Errorf("no incremental alter request for %v", resourceType)
 }
 
 func TestClusterAdminCreateAcl(t *testing.T) {
@@ -2633,26 +2646,43 @@ func mockMetadataFor(t *testing.T, controller *MockBroker, brokers ...*MockBroke
 func TestListOffsets(t *testing.T) {
 	const topic = "my-topic"
 
-	t.Run("returns offsets from a single broker", func(t *testing.T) {
+	t.Run("returns offsets and partition errors from a single broker", func(t *testing.T) {
 		const partition = int32(0)
+		const failedPartition = int32(1)
 		const timestamp = int64(1690000000000)
 		const expectedOffset = int64(42)
 
 		broker := newMockBroker(t, 1)
-		broker.SetHandlerByMap(map[string]MockResponse{
-			"OffsetRequest":   NewMockOffsetResponse(t).SetOffset(topic, partition, timestamp, expectedOffset),
-			"MetadataRequest": mockMetadataFor(t, broker).SetLeader(topic, partition, broker.BrokerID()),
+		metadata := mockMetadataFor(t, broker).
+			SetLeader(topic, partition, broker.BrokerID()).
+			SetLeader(topic, failedPartition, broker.BrokerID())
+		offsets := NewMockOffsetResponse(t).
+			SetOffset(topic, partition, timestamp, expectedOffset).
+			SetOffset(topic, failedPartition, timestamp, -1)
+		broker.SetHandlerFuncByMap(map[string]requestHandlerFunc{
+			"MetadataRequest": func(r *request) encoderWithHeader { return metadata.For(r.body) },
+			"OffsetRequest": func(r *request) encoderWithHeader {
+				resp := offsets.For(r.body).(*OffsetResponse)
+				if block := resp.GetBlock(topic, failedPartition); block != nil {
+					block.Err = ErrNotLeaderForPartition
+				}
+				return resp
+			},
 		})
 
 		result, err := newTestAdmin(t, broker).ListOffsets(map[string]map[int32]int64{
-			topic: {partition: timestamp},
+			topic: {partition: timestamp, failedPartition: timestamp},
 		}, nil)
 		require.NoError(t, err)
 
 		info := result[topic][partition]
 		require.NotNil(t, info)
-		assert.Equal(t, ErrNoError, info.Err)
+		require.NoError(t, info.Err)
 		assert.Equal(t, expectedOffset, info.Offset)
+
+		failed := result[topic][failedPartition]
+		require.NotNil(t, failed)
+		assert.ErrorIs(t, failed.Err, ErrNotLeaderForPartition)
 	})
 
 	t.Run("returns offsets from a v0 response", func(t *testing.T) {
@@ -2672,7 +2702,7 @@ func TestListOffsets(t *testing.T) {
 
 		info := result[topic][partition]
 		require.NotNil(t, info)
-		assert.Equal(t, ErrNoError, info.Err)
+		require.NoError(t, info.Err)
 		assert.Equal(t, expectedOffset, info.Offset)
 	})
 
@@ -2757,7 +2787,7 @@ func TestListOffsets(t *testing.T) {
 
 		known := result[topic][knownPartition]
 		require.NotNil(t, known)
-		assert.Equal(t, ErrNoError, known.Err)
+		require.NoError(t, known.Err)
 		assert.Equal(t, expectedOffset, known.Offset)
 
 		missing := result[topic][missingPartition]
@@ -2875,6 +2905,28 @@ func TestAlterConsumerGroupOffsets(t *testing.T) {
 		response, err := newTestAdmin(t, broker).AlterConsumerGroupOffsets(group, offsets, nil)
 		require.NoError(t, err)
 		assert.Equal(t, ErrNoError, response.Errors[topic][partition])
+	})
+
+	t.Run("returns ErrIncompleteResponse when the response omits a partition", func(t *testing.T) {
+		const omitted = int32(1)
+		partial := &OffsetCommitResponse{Version: 6}
+		partial.AddError(topic, partition, ErrNoError)
+		broker := newMockBroker(t, 1)
+		broker.SetHandlerByMap(map[string]MockResponse{
+			"OffsetCommitRequest":    NewMockWrapper(partial),
+			"FindCoordinatorRequest": NewMockFindCoordinatorResponse(t).SetCoordinator(CoordinatorGroup, group, broker),
+			"MetadataRequest":        mockMetadataFor(t, broker),
+		})
+
+		response, err := newTestAdmin(t, broker).AlterConsumerGroupOffsets(group, map[string]map[int32]OffsetAndMetadata{
+			topic: {
+				partition: {Offset: 100, LeaderEpoch: -1},
+				omitted:   {Offset: 200, LeaderEpoch: -1},
+			},
+		}, nil)
+		require.ErrorIs(t, err, ErrIncompleteResponse)
+		require.NotNil(t, response)
+		assert.Equal(t, partial.Errors, response.Errors)
 	})
 }
 

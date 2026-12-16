@@ -131,12 +131,16 @@ func (ca *clusterAdmin) ListOffsets(partitions map[string]map[int32]int64, optio
 					// v0 responses only carry the Offsets array
 					offset = block.Offsets[0]
 				}
-				partitionResults[tp] = &OffsetResult{
+				result := &OffsetResult{
 					Offset:      offset,
 					Timestamp:   block.Timestamp,
 					LeaderEpoch: block.LeaderEpoch,
-					Err:         block.Err,
 				}
+				// a KError stored in an error is non-nil even when it is ErrNoError
+				if block.Err != ErrNoError {
+					result.Err = block.Err
+				}
+				partitionResults[tp] = result
 			}
 
 			results <- brokerOffsetResult{result: partitionResults}
@@ -206,6 +210,14 @@ func (ca *clusterAdmin) AlterConsumerGroupOffsets(group string, offsets map[stri
 			for _, partErr := range topicErrors {
 				if isRetriableGroupCoordinatorError(partErr) {
 					return partErr
+				}
+			}
+		}
+
+		for topic, topicOffsets := range offsets {
+			for partition := range topicOffsets {
+				if _, ok := response.Errors[topic][partition]; !ok {
+					return ErrIncompleteResponse
 				}
 			}
 		}

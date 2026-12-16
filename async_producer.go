@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -110,19 +109,51 @@ type asyncProducer struct {
 	brokerRefs map[*brokerProducer]int
 	brokerLock sync.Mutex
 
-	txnmgr *transactionManager
-	txLock sync.Mutex
+	txnmgr   *transactionManager
+	txLock   sync.Mutex
+	txnFlush *flushRequest
 
 	// muter ensures per-partition ordering by preventing concurrent in-flight requests,
 	// mirroring Kafka's RecordAccumulator.
 	muter *partitionMuter
 
-	// done is closed on shutdown so a retryBatch goroutine blocked handing a muted
-	// batch to a broker can release the mute and fail instead of waiting forever.
 	done   chan struct{}
 	closed atomic.Bool
 
 	metricsRegistry metrics.Registry
+}
+
+type flushRequest struct {
+	barrier sync.WaitGroup
+
+	mu   sync.Mutex
+	wake chan struct{} // nil while draining so the select cannot spin
+}
+
+func (f *flushRequest) begin() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	close(f.wake)
+	f.wake = nil
+}
+
+func (f *flushRequest) end() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.wake = make(chan struct{})
+}
+
+func (f *flushRequest) pending() (bool, <-chan struct{}) {
+	if f == nil {
+		return false, nil
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.wake == nil, f.wake
 }
 
 type partitionMuter struct {
@@ -324,6 +355,10 @@ func newAsyncProducer(client Client) (AsyncProducer, error) {
 		metricsRegistry: newCleanupRegistry(client.Config().MetricRegistry),
 	}
 
+	if p.IsTransactional() {
+		p.txnFlush = &flushRequest{wake: make(chan struct{})}
+	}
+
 	// launch our singleton dispatchers
 	go withRecover(p.dispatcher)
 	go withRecover(p.retryHandler)
@@ -340,6 +375,7 @@ const (
 	endtxn                        // endtxn
 	committxn                     // endtxn
 	aborttxn                      // endtxn
+	flush                         // follows the messages dispatched before endtxn
 )
 
 // ProducerMessage is the collection of elements passed to the Producer in order to send a message.
@@ -541,6 +577,7 @@ func (p *asyncProducer) finishTransaction(commit bool) error {
 		p.input <- &ProducerMessage{flags: endtxn | aborttxn}
 	}
 	p.inFlight.Wait()
+	p.txnFlush.end()
 	return p.txnmgr.finishTransaction(commit)
 }
 
@@ -582,7 +619,9 @@ func (p *asyncProducer) Close() error {
 }
 
 func (p *asyncProducer) AsyncClose() {
-	go withRecover(p.shutdown)
+	if p.closed.CompareAndSwap(false, true) {
+		go withRecover(p.shutdown)
+	}
 }
 
 // singleton
@@ -607,6 +646,13 @@ func (p *asyncProducer) dispatcher() {
 			if err != nil {
 				Logger.Printf("producer/txnmgr unable to end transaction %s", err)
 			}
+			// wait for dispatched messages to reach brokers to avoid splitting full batches
+			p.txnFlush.barrier.Add(len(handlers))
+			for _, handler := range handlers {
+				handler <- &ProducerMessage{flags: flush}
+			}
+			p.txnFlush.barrier.Wait()
+			p.txnFlush.begin()
 			p.inFlight.Done()
 			continue
 		}
@@ -705,6 +751,15 @@ func (p *asyncProducer) newTopicProducer(topic string) chan<- *ProducerMessage {
 
 func (tp *topicProducer) dispatch() {
 	for msg := range tp.input {
+		if msg.flags&flush != 0 {
+			tp.parent.txnFlush.barrier.Add(len(tp.handlers))
+			for _, handler := range tp.handlers {
+				handler <- msg
+			}
+			tp.parent.txnFlush.barrier.Done()
+			continue
+		}
+
 		if msg.retries == 0 {
 			if err := tp.partitionMessage(msg); err != nil {
 				tp.parent.returnError(msg, err)
@@ -854,6 +909,12 @@ func (pp *partitionProducer) dispatch() {
 	}()
 
 	for msg := range pp.input {
+		if msg.flags&flush != 0 {
+			// unbuffered broker input guarantees receipt of preceding messages
+			pp.parent.txnFlush.barrier.Done()
+			continue
+		}
+
 		if pp.brokerProducer != nil && pp.brokerProducer.abandoned != nil {
 			select {
 			case <-pp.brokerProducer.abandoned:
@@ -977,6 +1038,7 @@ func (p *asyncProducer) newBrokerProducer(broker *Broker) *brokerProducer {
 	var (
 		input     = make(chan *ProducerMessage)
 		bridge    = make(chan *produceSet)
+		stopped   = make(chan struct{})
 		pending   = make(chan *brokerProducerResponse)
 		responses = make(chan *brokerProducerResponse)
 	)
@@ -986,6 +1048,7 @@ func (p *asyncProducer) newBrokerProducer(broker *Broker) *brokerProducer {
 		broker:            broker,
 		input:             input,
 		output:            bridge,
+		bridgeStopped:     stopped,
 		responses:         responses,
 		accumulatingBatch: newProduceSet(p),
 		currentRetries:    make(map[string]map[int32]error),
@@ -994,6 +1057,7 @@ func (p *asyncProducer) newBrokerProducer(broker *Broker) *brokerProducer {
 
 	// minimal bridge to make the network response `select`able
 	go withRecover(func() {
+		defer close(stopped)
 		// Use a wait group to know if we still have in flight requests
 		var wg sync.WaitGroup
 
@@ -1111,10 +1175,11 @@ type brokerProducer struct {
 	parent *asyncProducer
 	broker *Broker
 
-	input     chan *ProducerMessage
-	output    chan<- *produceSet
-	responses <-chan *brokerProducerResponse
-	abandoned chan struct{}
+	input         chan *ProducerMessage
+	output        chan<- *produceSet
+	bridgeStopped <-chan struct{}
+	responses     <-chan *brokerProducerResponse
+	abandoned     chan struct{}
 
 	accumulatingBatch *produceSet
 	flushingBatch     *produceSet // batch that has been muted and is ready to send
@@ -1136,8 +1201,10 @@ func (bp *brokerProducer) run() {
 	flushAll := false
 
 	for {
+		flushRequested, flushWake := bp.parent.txnFlush.pending()
+
 		var unmuteSignal <-chan struct{}
-		if bp.flushingBatch == nil && (bp.timerFired || flushAll || bp.accumulatingBatch.readyToFlush()) {
+		if bp.flushingBatch == nil && (bp.timerFired || flushAll || flushRequested || bp.accumulatingBatch.readyToFlush()) {
 			unmuteSignal = bp.tryBuildFlushingBatch()
 		}
 
@@ -1217,6 +1284,7 @@ func (bp *brokerProducer) run() {
 		case <-done:
 			flushAll = true
 			done = nil
+		case <-flushWake:
 		case output <- bp.flushingBatch:
 			bp.flushingBatch = nil
 		case <-unmuteSignal:
@@ -1574,10 +1642,11 @@ func (p *asyncProducer) retryBatch(topic string, partition int32, pSet *partitio
 	}
 	bp := p.getBrokerProducer(leader)
 	defer p.unrefBrokerProducer(leader, bp)
+	// the broker reference keeps output open, but a recovered panic can stop the bridge
 	select {
 	case bp.output <- produceSet:
-	case <-p.done:
-		p.returnErrors(pSet.msgs, ErrShuttingDown)
+	case <-bp.bridgeStopped:
+		p.returnErrors(pSet.msgs, retryErr)
 		p.muter.unmute(produceSet)
 	}
 }
@@ -1721,7 +1790,7 @@ func (p *asyncProducer) retryHandler() {
 
 func (p *asyncProducer) shutdown() {
 	Logger.Println("Producer shutting down.")
-	if p.done != nil && p.closed.CompareAndSwap(false, true) {
+	if p.done != nil {
 		close(p.done)
 	}
 	p.inFlight.Add(1)
@@ -1745,19 +1814,21 @@ func (p *asyncProducer) shutdown() {
 }
 
 func (p *asyncProducer) bumpIdempotentProducerEpoch() {
-	_, epoch := p.txnmgr.getProducerID()
-	if epoch == math.MaxInt16 {
-		Logger.Println("producer/txnmanager epoch exhausted, requesting new producer ID")
-		txnmgr, err := newTransactionManager(p.conf, p.client)
-		if err != nil {
-			Logger.Println(err)
-			return
-		}
+	// only one broker producer may request a new ID for an exhausted epoch
+	p.txLock.Lock()
+	defer p.txLock.Unlock()
 
-		p.txnmgr = txnmgr
-	} else {
-		p.txnmgr.bumpEpoch()
+	if p.txnmgr.bumpEpoch() {
+		return
 	}
+	Logger.Println("producer/txnmanager epoch exhausted, requesting new producer ID")
+	txnmgr, err := newTransactionManager(p.conf, p.client)
+	if err != nil {
+		Logger.Println(err)
+		return
+	}
+	// p.txnmgr is read without a lock, so the pointer must not change
+	p.txnmgr.resetProducerID(txnmgr.getProducerID())
 }
 
 func (p *asyncProducer) maybeTransitionToErrorState(err error) error {
