@@ -39,8 +39,9 @@ jobs:
     - name: Convert to Cobertura
       run: |
         # a profile may only have one mode line; counts for repeated blocks are summed by the converter
-        awk 'NR==1 || !/^mode:/' _coverage/*/profile.out > _coverage/profile.out
-        go run "github.com/boumenot/gocover-cobertura@${GOCOVER_COBERTURA_VERSION}" < _coverage/profile.out > _coverage/cobertura.xml
+        # a lone artifact is extracted straight into _coverage, several get a directory each
+        find _coverage -name profile.out -exec awk 'NR==1 || !/^mode:/' {} + > _coverage/merged.out
+        go run "github.com/boumenot/gocover-cobertura@${GOCOVER_COBERTURA_VERSION}" < _coverage/merged.out > _coverage/cobertura.xml
     - name: Upload Cobertura report
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
