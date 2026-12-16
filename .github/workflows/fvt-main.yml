@@ -58,3 +58,12 @@ jobs:
       go-version: ${{ matrix.go-version }}
       kafka-version: ${{ matrix.kafka-version }}
       scala-version: ${{ matrix.scala-version }}
+  coverage:
+    name: Coverage
+    needs: fvt
+    permissions:
+      contents: read # for actions/checkout to fetch code
+      code-quality: write # for actions/upload-code-coverage to upload the report
+    uses: ./.github/workflows/coverage.yml
+    with:
+      name: fvt
