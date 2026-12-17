@@ -138,6 +138,49 @@ func TestTxnmgrInitProducerIdTxn(t *testing.T) {
 }
 
 // TestTxnmgrInitProducerIdTxnCoordinatorLoading ensure we retry initProducerId when either FindCoordinator or InitProducerID returns ErrOffsetsLoadInProgress
+func TestTxnmgrInitProducerIdFirstSeedDown(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		wrap func(Client) Client
+	}{
+		{"own client", func(c Client) Client { return c }},
+		{"shared client", func(c Client) Client { return &nopCloserClient{c} }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			down := NewMockBroker(t, 1)
+			down.Close()
+			up := NewMockBroker(t, 2)
+			defer up.Close()
+			up.SetHandlerByMap(map[string]MockResponse{
+				"InitProducerIDRequest": NewMockInitProducerIDResponse(t).SetProducerID(1),
+			})
+
+			config := NewTestConfig()
+			config.Version = V2_8_0_0
+			config.Metadata.Full = false
+			config.Producer.Idempotent = true
+			config.Producer.RequiredAcks = WaitForAll
+			config.Producer.Transaction.Retry.Max = 1
+			config.Producer.Transaction.Retry.Backoff = 0
+			config.Net.MaxOpenRequests = 1
+
+			c, err := NewClient([]string{down.Addr(), up.Addr()}, config)
+			require.NoError(t, err)
+			defer safeClose(t, c)
+			// seeds are shuffled, so put the unavailable one first
+			c.(*client).seedBrokers = []*Broker{NewBroker(down.Addr()), NewBroker(up.Addr())}
+
+			txnmgr, err := newTransactionManager(config, tt.wrap(c))
+			require.NoError(t, err)
+			require.Equal(t, int64(1), txnmgr.producerID)
+		})
+	}
+}
+
 func TestTxnmgrInitProducerIdTxnRetriableErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name string
