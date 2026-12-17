@@ -26,10 +26,12 @@ func (a *IncrementalAlterConfigsResponse) encode(pe packetEncoder) error {
 		}
 	}
 
+	pe.putEmptyTaggedFieldArray()
 	return nil
 }
 
 func (a *IncrementalAlterConfigsResponse) decode(pd packetDecoder, version int16) (err error) {
+	a.Version = version
 	if a.ThrottleTime, err = pd.getDurationMs(); err != nil {
 		return err
 	}
