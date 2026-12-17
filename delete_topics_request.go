@@ -149,3 +149,7 @@ func (d *DeleteTopicsRequest) requiredVersion() KafkaVersion {
 		return V2_2_0_0
 	}
 }
+
+func (d *DeleteTopicsRequest) holdTime() time.Duration {
+	return d.Timeout
+}

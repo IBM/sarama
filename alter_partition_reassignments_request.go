@@ -1,5 +1,7 @@
 package sarama
 
+import "time"
+
 type alterPartitionReassignmentsBlock struct {
 	replicas []int32
 }
@@ -137,6 +139,10 @@ func (r *AlterPartitionReassignmentsRequest) isFlexibleVersion(version int16) bo
 
 func (r *AlterPartitionReassignmentsRequest) requiredVersion() KafkaVersion {
 	return V2_4_0_0
+}
+
+func (r *AlterPartitionReassignmentsRequest) holdTime() time.Duration {
+	return time.Duration(r.TimeoutMs) * time.Millisecond
 }
 
 func (r *AlterPartitionReassignmentsRequest) AddBlock(topic string, partitionID int32, replicas []int32) {
