@@ -126,3 +126,7 @@ func (r *UpdateFeaturesRequest) isFlexibleVersion(version int16) bool {
 func (r *UpdateFeaturesRequest) requiredVersion() KafkaVersion {
 	return V2_7_0_0
 }
+
+func (r *UpdateFeaturesRequest) holdTime() time.Duration {
+	return r.Timeout
+}

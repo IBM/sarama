@@ -1,5 +1,7 @@
 package sarama
 
+import "time"
+
 type GroupProtocol struct {
 	// Name contains the protocol name.
 	Name string
@@ -266,6 +268,16 @@ func (r *JoinGroupRequest) requiredVersion() KafkaVersion {
 	default:
 		return V2_3_0_0
 	}
+}
+
+// holdTime is how long the coordinator may hold the request while it waits
+// for the other members to rejoin. Version 0 has no RebalanceTimeout and the
+// coordinator uses SessionTimeout instead.
+func (r *JoinGroupRequest) holdTime() time.Duration {
+	if r.Version == 0 {
+		return time.Duration(r.SessionTimeout) * time.Millisecond
+	}
+	return time.Duration(r.RebalanceTimeout) * time.Millisecond
 }
 
 func (r *JoinGroupRequest) AddGroupProtocol(name string, metadata []byte) {
