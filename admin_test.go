@@ -1398,76 +1398,48 @@ func TestClusterAdminAlterBrokerConfig(t *testing.T) {
 }
 
 func TestClusterAdminIncrementalAlterConfig(t *testing.T) {
-	seedBroker := NewMockBroker(t, 1)
-	defer seedBroker.Close()
+	// 2.4.0 selects v1, the first flexible version
+	for _, version := range []KafkaVersion{V2_3_0_0, V2_4_0_0} {
+		t.Run(version.String(), func(t *testing.T) {
+			seedBroker := NewMockBroker(t, 1)
+			defer seedBroker.Close()
 
-	seedBroker.SetHandlerByMap(map[string]MockResponse{
-		"MetadataRequest": NewMockMetadataResponse(t).
-			SetController(seedBroker.BrokerID()).
-			SetBroker(seedBroker.Addr(), seedBroker.BrokerID()),
-		"IncrementalAlterConfigsRequest": NewMockIncrementalAlterConfigsResponse(t),
-	})
+			seedBroker.SetHandlerByMap(map[string]MockResponse{
+				"MetadataRequest": NewMockMetadataResponse(t).
+					SetController(seedBroker.BrokerID()).
+					SetBroker(seedBroker.Addr(), seedBroker.BrokerID()),
+				"IncrementalAlterConfigsRequest": NewMockIncrementalAlterConfigsResponse(t),
+			})
 
-	config := NewTestConfig()
-	config.Version = V2_3_0_0
-	admin, err := NewClusterAdmin([]string{seedBroker.Addr()}, config)
-	if err != nil {
-		t.Fatal(err)
-	}
+			config := NewTestConfig()
+			config.Version = version
+			admin, err := NewClusterAdmin([]string{seedBroker.Addr()}, config)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	var value string
-	entries := make(map[string]IncrementalAlterConfigsEntry)
-	value = "60000"
-	entries["retention.ms"] = IncrementalAlterConfigsEntry{
-		Operation: IncrementalAlterConfigsOperationSet,
-		Value:     &value,
-	}
-	value = "1073741824"
-	entries["segment.bytes"] = IncrementalAlterConfigsEntry{
-		Operation: IncrementalAlterConfigsOperationDelete,
-		Value:     &value,
-	}
-	err = admin.IncrementalAlterConfig(TopicResource, "my_topic", entries, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+			var value string
+			entries := make(map[string]IncrementalAlterConfigsEntry)
+			value = "60000"
+			entries["retention.ms"] = IncrementalAlterConfigsEntry{
+				Operation: IncrementalAlterConfigsOperationSet,
+				Value:     &value,
+			}
+			value = "1073741824"
+			entries["segment.bytes"] = IncrementalAlterConfigsEntry{
+				Operation: IncrementalAlterConfigsOperationDelete,
+				Value:     &value,
+			}
+			err = admin.IncrementalAlterConfig(TopicResource, "my_topic", entries, false)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	err = admin.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-// v1 (Kafka 2.4+) is a flexible version, so the mock broker must end the
-// response with a tagged field buffer for the client to decode it
-func TestClusterAdminIncrementalAlterConfigV1(t *testing.T) {
-	seedBroker := NewMockBroker(t, 1)
-	defer seedBroker.Close()
-
-	seedBroker.SetHandlerByMap(map[string]MockResponse{
-		"MetadataRequest": NewMockMetadataResponse(t).
-			SetController(seedBroker.BrokerID()).
-			SetBroker(seedBroker.Addr(), seedBroker.BrokerID()),
-		"IncrementalAlterConfigsRequest": NewMockIncrementalAlterConfigsResponse(t),
-	})
-
-	config := NewTestConfig()
-	config.Version = V2_4_0_0
-	admin, err := NewClusterAdmin([]string{seedBroker.Addr()}, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer safeClose(t, admin)
-
-	value := "60000"
-	entries := map[string]IncrementalAlterConfigsEntry{
-		"retention.ms": {
-			Operation: IncrementalAlterConfigsOperationSet,
-			Value:     &value,
-		},
-	}
-	if err := admin.IncrementalAlterConfig(TopicResource, "my_topic", entries, false); err != nil {
-		t.Fatal(err)
+			err = admin.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
