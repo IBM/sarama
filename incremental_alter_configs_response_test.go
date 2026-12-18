@@ -86,18 +86,6 @@ func TestIncrementalAlterConfigsResponseV1(t *testing.T) {
 	}
 
 	response = &IncrementalAlterConfigsResponse{
-		Resources: []*AlterConfigsResourceResponse{
-			{
-				ErrorCode: 0,
-				ErrorMsg:  "",
-				Type:      TopicResource,
-				Name:      "foo",
-			},
-		},
-	}
-	testVersionDecodable(t, "response with error", response, incrementalAlterResponsePopulatedV1, 1)
-
-	response = &IncrementalAlterConfigsResponse{
 		Version: 1,
 		Resources: []*AlterConfigsResourceResponse{
 			{
@@ -108,7 +96,7 @@ func TestIncrementalAlterConfigsResponseV1(t *testing.T) {
 			},
 		},
 	}
-	testResponse(t, "response v1 round trip", response, incrementalAlterResponsePopulatedV1)
+	testResponse(t, "response with error", response, incrementalAlterResponsePopulatedV1)
 
 	response = &IncrementalAlterConfigsResponse{
 		Resources: []*AlterConfigsResourceResponse{
