@@ -312,6 +312,44 @@ func TestBrokerClose(t *testing.T) {
 		// while Close must still be able to interrupt that new wait.
 		assertCloseInterruptsThrottle()
 	})
+
+	t.Run("keeps throttle waits interrupted across a concurrent Open", func(t *testing.T) {
+		mockBroker := NewMockBroker(t, 0)
+		defer mockBroker.Close()
+
+		broker := NewBroker(mockBroker.Addr())
+		conf := NewTestConfig()
+		conf.ApiVersionsRequest = false
+		broker.setThrottle(time.Hour)
+
+		// queue Open, a send and Close on b.lock in that order, so Open's
+		// connect goroutine hands b.lock to the send before Close gets it
+		queue := func(method string, f func() error) chan error {
+			errs := make(chan error, 1)
+			go func() { errs <- f() }()
+			require.Eventually(t, func() bool { return goroutineBlocked(method, "sync.Mutex.Lock") },
+				time.Second, time.Millisecond)
+			return errs
+		}
+		broker.lock.Lock()
+		unlock := sync.OnceFunc(broker.lock.Unlock)
+		defer unlock()
+		openErrs := queue("Open", func() error { return broker.Open(conf) })
+		sendErrs := queue("AsyncProduce", func() error {
+			return broker.AsyncProduce(&ProduceRequest{RequiredAcks: NoResponse}, nil)
+		})
+		closeErrs := queue("Close", broker.Close)
+		unlock()
+
+		require.NoError(t, <-openErrs)
+		select {
+		case err := <-closeErrs:
+			require.NoError(t, err)
+		case <-time.After(time.Second):
+			require.FailNow(t, "Close blocked on the broker throttle wait")
+		}
+		require.ErrorIs(t, <-sendErrs, ErrNotConnected)
+	})
 }
 
 func TestBrokerMaxOpenRequests(t *testing.T) {
