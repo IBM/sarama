@@ -1230,6 +1230,18 @@ func (b *Broker) sendInternal(rb protocolBody, promise *responsePromise) error {
 			<-b.inFlight
 		}
 		b.addRequestInFlightMetrics(-1)
+		// A failed write may have put part of the request on the wire
+		// (e.g. a write timeout part-way through a large produce
+		// request), so this connection can never carry another request:
+		// the broker would parse the next request's bytes as the tail
+		// of this one's frame. Close it before returning, rather than
+		// leaving that to the caller: AsyncProduce does not close on
+		// send errors, and shouldCloseBrokerConn deliberately spares
+		// timeouts. Callers hold b.lock, as closeLocked requires, and
+		// a later maybeCloseLocked/Close on the same error is a no-op
+		// because b.conn is already nil.
+		b.connErr = err
+		_ = b.closeLocked()
 		return err
 	}
 	b.correlationID++
@@ -1521,7 +1533,9 @@ func (b *Broker) sendAndReceiveApiVersions(v int16) (*ApiVersionsResponse, error
 	if err != nil {
 		b.addRequestInFlightMetrics(-1)
 		Logger.Printf("Failed to send ApiVersionsRequest V%d to %s: %s\n", v, b.addr, err)
-		return nil, err
+		// part of the request may already be on the wire, so the
+		// connection cannot be reused for the lower-version retry
+		return nil, connFatalError{err}
 	}
 	b.correlationID++
 
