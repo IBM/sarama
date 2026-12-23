@@ -622,6 +622,8 @@ func (c *consumerGroup) joinGroupRequest(coordinator *Broker, topics []string, h
 // protocol so owned partitions are available during a rolling upgrade
 func (c *consumerGroup) subscriptionVersion() int16 {
 	switch {
+	case c.config.Version.IsAtLeast(V3_5_0_0) && c.config.RackID != "":
+		return 3 // KIP-881: RackID
 	case c.config.Version.IsAtLeast(V3_2_0_0):
 		return 2 // KIP-792: GenerationID
 	case c.config.Version.IsAtLeast(V2_4_0_0):
@@ -643,6 +645,10 @@ func (c *consumerGroup) subscriptionMetadata(strategy BalanceStrategy, topics []
 		UserData:        c.userData,
 		OwnedPartitions: ownedPartitions(owned),
 		GenerationID:    generationID,
+	}
+	if meta.Version >= 3 {
+		rackID := c.config.RackID
+		meta.RackID = &rackID
 	}
 
 	p, ok := strategy.(SubscriptionUserDataBalanceStrategy)

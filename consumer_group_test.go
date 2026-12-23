@@ -628,6 +628,41 @@ func TestSubscriptionMetadata(t *testing.T) {
 		}
 	})
 
+	t.Run("rack id is advertised from Kafka 3.5 when configured", func(t *testing.T) {
+		rack := "use1-az1"
+		for _, tc := range []struct {
+			version KafkaVersion
+			rackID  string
+			want    int16
+			wantID  *string
+		}{
+			{V3_4_0_0, rack, 2, nil},
+			{V3_5_0_0, "", 2, nil},
+			{V3_5_0_0, rack, 3, &rack}, // KIP-881 RackID
+			{MaxVersion, "", 2, nil},
+			{MaxVersion, rack, 3, &rack},
+		} {
+			c := newSubscriptionMetadataTestGroup(staticUserData, tc.version)
+			c.config.RackID = tc.rackID
+			meta := c.subscriptionMetadata(NewBalanceStrategyRange(), topics, nil, defaultGeneration)
+			assert.Equal(t, tc.want, meta.Version, "for Kafka version %s and rack %q", tc.version, tc.rackID)
+			assert.Equal(t, tc.wantID, meta.RackID, "for Kafka version %s and rack %q", tc.version, tc.rackID)
+		}
+	})
+
+	t.Run("rack id round-trips through the wire format", func(t *testing.T) {
+		c := newSubscriptionMetadataTestGroup(staticUserData, V3_5_0_0)
+		c.config.RackID = "use1-az1"
+		meta := c.subscriptionMetadata(NewBalanceStrategyRange(), topics, map[string][]int32{"my-topic": {1}}, 7)
+
+		encoded, err := encode(meta, nil)
+		assert.NoError(t, err)
+		decoded := &ConsumerGroupMemberMetadata{}
+		assert.NoError(t, decode(encoded, decoded, nil))
+
+		assert.Equal(t, meta, decoded)
+	})
+
 	t.Run("owned partitions are reported sorted by topic and partition", func(t *testing.T) {
 		c := newSubscriptionMetadataTestGroup(staticUserData, V3_2_0_0)
 		owned := map[string][]int32{"b-topic": {2, 0, 1}, "a-topic": {5}}
