@@ -1001,6 +1001,19 @@ func (b *Broker) DescribeLogDirs(request *DescribeLogDirsRequest) (*DescribeLogD
 	return response, nil
 }
 
+// AlterReplicaLogDirs sends a request to move replicas hosted on this broker
+// to other log directories.
+func (b *Broker) AlterReplicaLogDirs(request *AlterReplicaLogDirsRequest) (*AlterReplicaLogDirsResponse, error) {
+	response := new(AlterReplicaLogDirsResponse)
+
+	err := b.sendAndReceive(request, response)
+	if err != nil {
+		return nil, err
+	}
+
+	return response, nil
+}
+
 // DescribeUserScramCredentials sends a request to get SCRAM users
 func (b *Broker) DescribeUserScramCredentials(req *DescribeUserScramCredentialsRequest) (*DescribeUserScramCredentialsResponse, error) {
 	res := new(DescribeUserScramCredentialsResponse)

@@ -186,7 +186,8 @@ func allocateBody(key, version int16) protocolBody {
 		return &DescribeConfigsRequest{Version: version}
 	case apiKeyAlterConfigs:
 		return &AlterConfigsRequest{Version: version}
-	// 34: AlterReplicaLogDirsRequest
+	case apiKeyAlterReplicaLogDirs:
+		return &AlterReplicaLogDirsRequest{Version: version}
 	case apiKeyDescribeLogDirs:
 		return &DescribeLogDirsRequest{Version: version}
 	case apiKeySASLAuth:
@@ -311,6 +312,8 @@ func allocateResponseBody(key, version int16) protocolBody {
 		return &DescribeConfigsResponse{Version: version}
 	case apiKeyAlterConfigs:
 		return &AlterConfigsResponse{Version: version}
+	case apiKeyAlterReplicaLogDirs:
+		return &AlterReplicaLogDirsResponse{Version: version}
 	case apiKeyDescribeLogDirs:
 		return &DescribeLogDirsResponse{Version: version}
 	case apiKeySASLAuth:
