@@ -1,5 +1,7 @@
 package sarama
 
+import "time"
+
 type ElectLeadersRequest struct {
 	Version         int16
 	Type            ElectionType
@@ -121,4 +123,8 @@ func (r *ElectLeadersRequest) requiredVersion() KafkaVersion {
 	default:
 		return V2_4_0_0
 	}
+}
+
+func (r *ElectLeadersRequest) holdTime() time.Duration {
+	return time.Duration(r.TimeoutMs) * time.Millisecond
 }

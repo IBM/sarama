@@ -754,6 +754,99 @@ func TestBrokerFetch(t *testing.T) {
 	})
 }
 
+// TestBrokerReadDeadlineIncludesHoldTime checks that Net.ReadTimeout only
+// bounds the network wait: a request the broker holds on purpose (#2820)
+// gets its hold time on top, and other requests still time out.
+func TestBrokerReadDeadlineIncludesHoldTime(t *testing.T) {
+	const (
+		readTimeout = 100 * time.Millisecond
+		latency     = 400 * time.Millisecond
+		longHold    = int32(5000) // ms, well above latency
+		shortHold   = int32(50)   // ms, readTimeout+shortHold is below latency
+	)
+
+	for _, tc := range []struct {
+		name    string
+		send    func(*Broker) error
+		fast    bool // the broker answers without latency
+		timeout bool
+	}{
+		{name: "join group waits for the rebalance timeout", send: func(b *Broker) error {
+			_, err := b.JoinGroup(&JoinGroupRequest{Version: 1, GroupId: "g", SessionTimeout: 100, RebalanceTimeout: longHold})
+			return err
+		}},
+		{name: "join group v0 waits for the session timeout", send: func(b *Broker) error {
+			_, err := b.JoinGroup(&JoinGroupRequest{Version: 0, GroupId: "g", SessionTimeout: longHold})
+			return err
+		}},
+		{name: "join group with a short rebalance timeout", timeout: true, send: func(b *Broker) error {
+			_, err := b.JoinGroup(&JoinGroupRequest{Version: 1, GroupId: "g", SessionTimeout: longHold, RebalanceTimeout: shortHold})
+			return err
+		}},
+		{name: "fetch waits for max wait time", send: func(b *Broker) error {
+			_, err := b.Fetch(&FetchRequest{Version: 4, MaxWaitTime: longHold, MinBytes: 1})
+			return err
+		}},
+		{name: "produce with acks all waits for the timeout", send: func(b *Broker) error {
+			_, err := b.Produce(&ProduceRequest{Version: 3, RequiredAcks: WaitForAll, Timeout: longHold})
+			return err
+		}},
+		{name: "produce with acks local ignores the timeout", timeout: true, send: func(b *Broker) error {
+			_, err := b.Produce(&ProduceRequest{Version: 3, RequiredAcks: WaitForLocal, Timeout: longHold})
+			return err
+		}},
+		{name: "update features waits for the timeout", send: func(b *Broker) error {
+			_, err := b.UpdateFeatures(&UpdateFeaturesRequest{Timeout: time.Duration(longHold) * time.Millisecond})
+			return err
+		}},
+		{name: "create topics waits for the timeout", send: func(b *Broker) error {
+			_, err := b.CreateTopics(&CreateTopicsRequest{Version: 1, Timeout: time.Duration(longHold) * time.Millisecond})
+			return err
+		}},
+		{name: "create topics with a negative timeout keeps the read timeout", fast: true, send: func(b *Broker) error {
+			_, err := b.CreateTopics(&CreateTopicsRequest{Version: 1, Timeout: -time.Hour})
+			return err
+		}},
+		{name: "heartbeat is not held", timeout: true, send: func(b *Broker) error {
+			_, err := b.Heartbeat(&HeartbeatRequest{GroupId: "g"})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mb := NewMockBroker(t, 0)
+			defer mb.Close()
+			mb.SetHandlerByMap(map[string]MockResponse{
+				"JoinGroupRequest":      NewMockJoinGroupResponse(t),
+				"FetchRequest":          NewMockFetchResponse(t, 1),
+				"ProduceRequest":        NewMockProduceResponse(t),
+				"CreateTopicsRequest":   NewMockCreateTopicsResponse(t),
+				"HeartbeatRequest":      NewMockHeartbeatResponse(t),
+				"UpdateFeaturesRequest": NewMockWrapper(&UpdateFeaturesResponse{}),
+			})
+			if !tc.fast {
+				mb.SetLatency(latency)
+			}
+
+			conf := NewTestConfig()
+			conf.ApiVersionsRequest = false
+			conf.Version = V2_7_0_0
+			conf.Net.ReadTimeout = readTimeout
+			broker := NewBroker(mb.Addr())
+			require.NoError(t, broker.Open(conf))
+			t.Cleanup(func() { _ = broker.Close() })
+
+			err := tc.send(broker)
+			if !tc.timeout {
+				require.NoError(t, err)
+				return
+			}
+			var netErr net.Error
+			require.ErrorAs(t, err, &netErr)
+			assert.True(t, netErr.Timeout(), "want a read timeout, got %v", err)
+		})
+	}
+}
+
 var ErrTokenFailure = errors.New("Failure generating token")
 
 type TokenProvider struct {

@@ -133,6 +133,7 @@ type SCRAMClient interface {
 
 type responsePromise struct {
 	requestTime   time.Time
+	holdTime      time.Duration
 	correlationID int32
 	response      protocolBody
 	handler       func([]byte, error)
@@ -1113,7 +1114,11 @@ func (b *Broker) AlterClientQuotas(request *AlterClientQuotasRequest) (*AlterCli
 // readFull ensures the conn ReadDeadline has been setup before making a
 // call to io.ReadFull
 func (b *Broker) readFull(buf []byte) (n int, err error) {
-	if err := b.conn.SetReadDeadline(time.Now().Add(b.conf.Net.ReadTimeout)); err != nil {
+	return b.readFullWithin(buf, b.conf.Net.ReadTimeout)
+}
+
+func (b *Broker) readFullWithin(buf []byte, timeout time.Duration) (n int, err error) {
+	if err := b.conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return 0, err
 	}
 
@@ -1241,6 +1246,9 @@ func (b *Broker) sendInternal(rb protocolBody, promise *responsePromise) error {
 	}
 
 	promise.requestTime = requestTime
+	if h, ok := rb.(holdTimer); ok {
+		promise.holdTime = max(h.holdTime(), 0)
+	}
 	promise.correlationID = req.correlationID
 	b.responses <- promise
 
@@ -1379,7 +1387,8 @@ func (b *Broker) responseReceiver() {
 		headerLength := getHeaderLength(promise.response.headerVersion())
 		header := make([]byte, headerLength)
 
-		bytesReadHeader, err := b.readFull(header)
+		// the broker may hold the request before it starts the response
+		bytesReadHeader, err := b.readFullWithin(header, b.conf.Net.ReadTimeout+promise.holdTime)
 		requestLatency := time.Since(promise.requestTime)
 		if err != nil {
 			b.updateIncomingCommunicationMetrics(bytesReadHeader, requestLatency)
