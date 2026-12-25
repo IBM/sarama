@@ -2300,6 +2300,86 @@ func Test_partitionConsumer_parseResponseEmptyBatch(t *testing.T) {
 	}
 }
 
+// Compaction can remove records from a batch while the batch keeps its original
+// last offset, so the next fetch offset has to come from the batch itself.
+func Test_partitionConsumer_parseResponseCompactedBatch(t *testing.T) {
+	// batch returns a batch covering first..last holding only the records at offsets
+	batch := func(first, last int64, offsets ...int64) *Records {
+		b := &RecordBatch{Version: 2, FirstOffset: first, LastOffsetDelta: int32(last - first)}
+		for _, offset := range offsets {
+			b.Records = append(b.Records, &Record{OffsetDelta: offset - first})
+		}
+		records := newDefaultRecords(b)
+		return &records
+	}
+
+	tests := []struct {
+		name        string
+		offset      int64
+		batches     []*Records
+		wantOffsets []int64
+		wantNext    int64
+	}{
+		{
+			name:     "wanted offset is in the removed tail",
+			offset:   1,
+			batches:  []*Records{batch(0, 100, 0)},
+			wantNext: 101,
+		},
+		{
+			name:        "removed tail after returned records",
+			offset:      0,
+			batches:     []*Records{batch(0, 100, 0, 1)},
+			wantOffsets: []int64{0, 1},
+			wantNext:    101,
+		},
+		{
+			name:     "batch before the wanted offset",
+			offset:   10,
+			batches:  []*Records{batch(0, 4, 0, 4)},
+			wantNext: 10,
+		},
+		{
+			name:        "batch before the wanted offset does not skip the next one",
+			offset:      10,
+			batches:     []*Records{batch(0, 4, 0, 4), batch(10, 11, 10, 11)},
+			wantOffsets: []int64{10, 11},
+			wantNext:    12,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			child := &partitionConsumer{
+				conf:      NewTestConfig(),
+				topic:     "my_topic",
+				partition: 0,
+				offset:    tt.offset,
+			}
+			messages, err := child.parseResponse(&FetchResponse{
+				Version: 5,
+				Blocks: map[string]map[int32]*FetchResponseBlock{"my_topic": {0: {
+					HighWaterMarkOffset:  200,
+					PreferredReadReplica: invalidPreferredReplicaID,
+					RecordsSet:           tt.batches,
+				}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var offsets []int64
+			for _, msg := range messages {
+				offsets = append(offsets, msg.Offset)
+			}
+			if !reflect.DeepEqual(offsets, tt.wantOffsets) {
+				t.Errorf("message offsets = %v, want %v", offsets, tt.wantOffsets)
+			}
+			if child.offset != tt.wantNext {
+				t.Errorf("next fetch offset = %d, want %d", child.offset, tt.wantNext)
+			}
+		})
+	}
+}
+
 func testConsumerInterceptor(
 	t *testing.T,
 	interceptors []ConsumerInterceptor,
