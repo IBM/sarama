@@ -69,6 +69,7 @@ func FuzzVersionedDecodeRequest(f *testing.F) {
 		{key: apiKeyListTransactions, version: 0, body: listTransactionsRequestV0},
 		{key: apiKeyListTransactions, version: 1, body: listTransactionsRequestV1},
 		{key: apiKeyConsumerGroupDescribe, version: 0, body: consumerGroupDescribeRequestV0},
+		{key: apiKeyShareGroupHeartbeat, version: 1, body: shareGroupHeartbeatRequestJoin},
 	} {
 		f.Add(seed.key, seed.version, seed.body)
 	}
@@ -129,6 +130,7 @@ func FuzzVersionedDecodeResponse(f *testing.F) {
 		{key: apiKeyListTransactions, version: 0, body: listTransactionsResponseV0},
 		{key: apiKeyConsumerGroupDescribe, version: 0, body: consumerGroupDescribeResponseV0},
 		{key: apiKeyConsumerGroupDescribe, version: 1, body: consumerGroupDescribeResponseV1},
+		{key: apiKeyShareGroupHeartbeat, version: 1, body: shareGroupHeartbeatResponseJoined},
 	} {
 		f.Add(seed.key, seed.version, seed.body)
 	}

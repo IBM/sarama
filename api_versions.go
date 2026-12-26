@@ -94,4 +94,5 @@ const (
 	apiKeyDescribeTransactions         = 65
 	apiKeyListTransactions             = 66
 	apiKeyConsumerGroupDescribe        = 69
+	apiKeyShareGroupHeartbeat          = 76
 )
