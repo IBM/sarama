@@ -179,18 +179,14 @@ func (sp *syncProducer) SendMessageContext(ctx context.Context, msg *ProducerMes
 		return -1, -1, notSubmittedError(ctx.Err())
 	}
 
-	select {
-	case pErr := <-expectation:
-		msg.expectation = nil
-		expectationsPool.Put(expectation)
-		if pErr != nil {
-			return -1, -1, pErr.Err
-		}
-		return msg.Partition, msg.Offset, nil
-	case <-ctx.Done():
-		// the producer still has the expectation, so it can't go back in the pool
+	pErr, ok := waitResult(ctx, msg)
+	if !ok {
 		return -1, -1, ctx.Err()
 	}
+	if pErr != nil {
+		return -1, -1, pErr.Err
+	}
+	return msg.Partition, msg.Offset, nil
 }
 
 func (sp *syncProducer) SendMessages(msgs []*ProducerMessage) error {
