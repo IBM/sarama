@@ -435,6 +435,7 @@ type partitionConsumerResponse struct {
 }
 
 type brokerSubscription struct {
+	requeued    bool // dropped earlier for being too slow
 	child       *partitionConsumer
 	released    chan none
 	releaseOnce sync.Once
@@ -800,6 +801,7 @@ feederLoop:
 							break remainingLoop
 						}
 					}
+					subscription.requeued = true
 					if !broker.queueSubscription(subscription) {
 						// the broker is shutting down; release so any waiter on
 						// the dispatcher side can make progress
@@ -1100,7 +1102,6 @@ func (bc *brokerConsumer) subscriptionManager() {
 
 	for {
 		var subscriptions []*brokerSubscription
-		stopping := false
 
 		// Check for any partition consumer asking to subscribe if there aren't
 		// any, trigger the network request (to fetch Kafka messages) by sending "nil" to the
@@ -1114,28 +1115,30 @@ func (bc *brokerConsumer) subscriptionManager() {
 			continue
 		}
 
-		// drain input of any further incoming subscriptions
-		timer := time.NewTimer(partitionConsumersBatchTimeout)
-		for batchComplete := false; !batchComplete; {
+		// drain input of any further incoming subscriptions. New ones wait for
+		// each other so that they share a fetch. If all are only coming back,
+		// hand them over at once, because no partition is fetched meanwhile.
+		ready := bc.newSubscriptions
+		var timeout <-chan time.Time
+		for len(subscriptions) > 0 {
+			if timeout == nil && !subscriptions[len(subscriptions)-1].requeued {
+				ready = nil
+				timeout = time.After(partitionConsumersBatchTimeout)
+			}
 			select {
 			case <-bc.stop:
-				stopping = true
-				batchComplete = true
+				bc.newSubscriptions <- subscriptions
+				return
 			case subscription := <-bc.input:
 				subscriptions = append(subscriptions, subscription)
-			case <-timer.C:
-				batchComplete = true
+			case <-timeout:
+				ready = bc.newSubscriptions
+			case ready <- subscriptions:
+				Logger.Printf(
+					"consumer/broker/%d accumulated %d new subscriptions\n",
+					bc.broker.ID(), len(subscriptions))
+				subscriptions = nil
 			}
-		}
-		timer.Stop()
-
-		Logger.Printf(
-			"consumer/broker/%d accumulated %d new subscriptions\n",
-			bc.broker.ID(), len(subscriptions))
-
-		bc.newSubscriptions <- subscriptions
-		if stopping {
-			return
 		}
 	}
 }

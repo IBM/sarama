@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rcrowley/go-metrics"
@@ -1742,6 +1743,55 @@ func TestConsumerExpiryTicker(t *testing.T) {
 	safeClose(t, consumer)
 	safeClose(t, master)
 	broker0.Close()
+}
+
+// A partition that was dropped for being slow is handed over as soon as it comes
+// back. Only new ones wait for partitionConsumersBatchTimeout.
+func TestRequeuedPartitionDoesNotWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bc := &brokerConsumer{
+			broker:           &Broker{},
+			input:            make(chan *brokerSubscription),
+			newSubscriptions: make(chan []*brokerSubscription),
+			stop:             make(chan none),
+		}
+		child := &partitionConsumer{
+			conf:     NewTestConfig(),
+			topic:    "my_topic",
+			messages: make(chan *ConsumerMessage),
+			errors:   make(chan *ConsumerError),
+			feeder:   make(chan *partitionConsumerResponse),
+		}
+		go bc.subscriptionManager()
+		go child.responseFeeder()
+		defer close(child.feeder)
+		defer bc.stopConsuming()
+
+		start := time.Now()
+		require.True(t, bc.queueSubscription(newBrokerSubscription(child)))
+		added := <-bc.newSubscriptions
+		require.Len(t, added, 1)
+		assert.Equal(t, partitionConsumersBatchTimeout, time.Since(start))
+
+		response := &FetchResponse{}
+		response.AddMessage("my_topic", 0, nil, testMsg, 0)
+		bc.acks.Add(1)
+		child.feeder <- &partitionConsumerResponse{broker: bc, subscription: added[0], response: response}
+		bc.acks.Wait() // nobody reads the message, so the partition is dropped
+		require.ErrorIs(t, child.responseResult, errTimedOut)
+
+		start = time.Now()
+		<-child.messages
+		synctest.Wait()
+		assert.Equal(t, added, <-bc.newSubscriptions)
+		assert.Zero(t, time.Since(start))
+
+		// together with a new one it waits, or the new ones would be split up
+		require.True(t, bc.queueSubscription(added[0]))
+		require.True(t, bc.queueSubscription(newBrokerSubscription(child)))
+		assert.Len(t, <-bc.newSubscriptions, 2)
+		assert.Equal(t, partitionConsumersBatchTimeout, time.Since(start))
+	})
 }
 
 func TestPartitionConsumerBrokerRace(t *testing.T) {
