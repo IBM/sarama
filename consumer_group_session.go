@@ -465,7 +465,7 @@ func (s *consumerGroupSession) heartbeatLoop() {
 			return
 		case ErrFencedInstancedId:
 			if s.parent.groupInstanceId != nil {
-				Logger.Printf("JoinGroup failed: group instance id %s has been fenced\n", *s.parent.groupInstanceId)
+				Logger.Printf("Heartbeat failed: group instance id %s has been fenced\n", *s.parent.groupInstanceId)
 			}
 			s.parent.handleError(err, "", -1)
 			s.cancel(err)

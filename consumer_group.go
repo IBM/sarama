@@ -513,7 +513,7 @@ func (c *consumerGroup) joinSync(ctx context.Context, topics []string, held *hel
 		return c.retryJoinSync(ctx, topics, held, retries, true)
 	case ErrFencedInstancedId:
 		if c.groupInstanceId != nil {
-			Logger.Printf("JoinGroup failed: group instance id %s has been fenced\n", *c.groupInstanceId)
+			Logger.Printf("SyncGroup failed: group instance id %s has been fenced\n", *c.groupInstanceId)
 		}
 		return nil, syncGroupResponse.Err
 	default:
