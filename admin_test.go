@@ -721,6 +721,39 @@ func TestClusterAdminListPartitionReassignments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	listOK := func(req *request) encoderWithHeader {
+		return NewMockListPartitionReassignmentsResponse(t).For(req.body)
+	}
+	notController := func(req *request) encoderWithHeader {
+		return &ListPartitionReassignmentsResponse{Version: req.body.version(), ErrorCode: ErrNotController}
+	}
+
+	t.Run("retries on stale controller", func(t *testing.T) {
+		admin, retriedOnNewController := staleControllerAdmin(t, V2_4_0_0, "ListPartitionReassignmentsRequest", notController, listOK)
+
+		status, err := admin.ListPartitionReassignments("my_topic", []int32{0, 1})
+		require.NoError(t, err)
+		assert.Len(t, status["my_topic"], 2)
+		assert.True(t, retriedOnNewController(), "expected broker 2 to receive the retried request")
+	})
+
+	t.Run("returns the response error", func(t *testing.T) {
+		message := "not authorized"
+		admin := singleBrokerAdmin(t, V2_4_0_0, map[string]requestHandlerFunc{
+			"ListPartitionReassignmentsRequest": func(req *request) encoderWithHeader {
+				return &ListPartitionReassignmentsResponse{
+					Version:      req.body.version(),
+					ErrorCode:    ErrClusterAuthorizationFailed,
+					ErrorMessage: &message,
+				}
+			},
+		})
+
+		_, err := admin.ListPartitionReassignments("my_topic", []int32{0})
+		require.ErrorIs(t, err, ErrClusterAuthorizationFailed)
+		assert.ErrorContains(t, err, message)
+	})
 }
 
 func TestClusterAdminListPartitionReassignmentsWithDiffVersion(t *testing.T) {

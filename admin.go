@@ -743,7 +743,10 @@ func (ca *clusterAdmin) ListPartitionReassignments(topic string, partitions []in
 		}
 
 		rsp, err = b.ListPartitionReassignments(request)
-		return err
+		if err != nil {
+			return err
+		}
+		return ca.controllerError(rsp.ErrorCode, rsp.ErrorMessage)
 	})
 
 	if err == nil && rsp != nil {
