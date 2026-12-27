@@ -332,6 +332,7 @@ func TestAllocateBodyProtocolVersions(t *testing.T) {
 				apiKeyAlterClientQuotas:    1,  // up from 0
 				apiKeyCreateTopics:         7,  // up from 6
 				apiKeyDeleteTopics:         6,  // up from 5
+				apiKeyAlterReplicaLogDirs:  2,  // up from 1
 			},
 		},
 		{
@@ -517,6 +518,7 @@ func TestAllocateBodyProtocolVersions(t *testing.T) {
 				apiKeyDeleteAcls:                   maxVersion(&DeleteAclsRequest{}),
 				apiKeyDescribeConfigs:              maxVersion(&DescribeConfigsRequest{}),
 				apiKeyAlterConfigs:                 maxVersion(&AlterConfigsRequest{}),
+				apiKeyAlterReplicaLogDirs:          maxVersion(&AlterReplicaLogDirsRequest{}),
 				apiKeyDescribeLogDirs:              maxVersion(&DescribeLogDirsRequest{}),
 				apiKeySASLAuth:                     maxVersion(&SaslAuthenticateRequest{}),
 				apiKeyCreatePartitions:             maxVersion(&CreatePartitionsRequest{}),
