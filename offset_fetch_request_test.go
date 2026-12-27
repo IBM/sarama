@@ -80,6 +80,19 @@ var (
 		0xff, 0xff, 0xff, 0xff,
 	}
 
+	offsetFetchRequestAllPartitionsV6 = []byte{
+		0x05, 'b', 'l', 'a', 'h', // GroupId "blah"
+		0x00, // Topics array, null (fetch all topics)
+		0x00, // tagged fields
+	}
+
+	offsetFetchRequestAllPartitionsV7 = []byte{
+		0x05, 'b', 'l', 'a', 'h', // GroupId "blah"
+		0x00, // Topics array, null (fetch all topics)
+		0x01, // RequireStable = true
+		0x00, // tagged fields
+	}
+
 	offsetFetchRequestAllPartitionsV8 = []byte{
 		0x02,                     // Groups array, length 1
 		0x05, 'b', 'l', 'a', 'h', // GroupId "blah"
@@ -259,6 +272,16 @@ func TestOffsetFetchRequestAllPartitions(t *testing.T) {
 	for version := 2; version <= 5; version++ {
 		request := &OffsetFetchRequest{Version: int16(version), ConsumerGroup: "blah"}
 		testRequest(t, fmt.Sprintf("all partitions %d", version), request, offsetFetchRequestAllPartitions)
+	}
+
+	{ // v6
+		request := &OffsetFetchRequest{Version: 6, ConsumerGroup: "blah"}
+		testRequest(t, "all partitions 6", request, offsetFetchRequestAllPartitionsV6)
+	}
+
+	{ // v7
+		request := &OffsetFetchRequest{Version: 7, ConsumerGroup: "blah", RequireStable: true}
+		testRequest(t, "all partitions 7", request, offsetFetchRequestAllPartitionsV7)
 	}
 
 	{ // v8

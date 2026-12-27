@@ -239,6 +239,16 @@ func (r *OffsetFetchRequest) decode(pd packetDecoder, version int16) (err error)
 		return err
 	}
 
+	nullTopics := false
+	if r.isFlexibleVersion(version) {
+		// peek first byte to distinguish null (0x00) from empty (0x01)
+		topicCountMarker, err := pd.peekInt8(0)
+		if err != nil {
+			return err
+		}
+		nullTopics = topicCountMarker == 0
+	}
+
 	partitionCount, err := pd.getArrayLength()
 	if err != nil {
 		return err
@@ -248,7 +258,9 @@ func (r *OffsetFetchRequest) decode(pd packetDecoder, version int16) (err error)
 		return nil
 	}
 
-	r.partitions = make(map[string][]int32, partitionCount)
+	if !nullTopics {
+		r.partitions = make(map[string][]int32, partitionCount)
+	}
 	for range partitionCount {
 		topic, err := pd.getString()
 		if err != nil {
