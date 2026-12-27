@@ -34,6 +34,10 @@ type Broker struct {
 	responses     chan *responsePromise
 	inFlight      chan struct{}
 	done          chan bool
+	// pendingResponses counts requests whose responses have not been
+	// handled yet. It is read by ResponseSize without b.lock, which a
+	// request waiting for a slow broker holds for its whole reply.
+	pendingResponses atomic.Int64
 
 	metricRegistry             metrics.Registry
 	incomingByteRate           metrics.Meter
@@ -341,11 +345,10 @@ func (b *Broker) Open(conf *Config) error {
 	return nil
 }
 
+// ResponseSize returns the number of responses pending on the broker, without
+// waiting for the broker lock held by an in-flight request.
 func (b *Broker) ResponseSize() int {
-	b.lock.Lock()
-	defer b.lock.Unlock()
-
-	return len(b.responses)
+	return int(b.pendingResponses.Load())
 }
 
 // Connected returns true if the broker is connected and false otherwise. If the broker is not
@@ -1242,6 +1245,7 @@ func (b *Broker) sendInternal(rb protocolBody, promise *responsePromise) error {
 
 	promise.requestTime = requestTime
 	promise.correlationID = req.correlationID
+	b.pendingResponses.Add(1)
 	b.responses <- promise
 
 	return nil
@@ -1365,6 +1369,10 @@ func (b *Broker) encode(pe packetEncoder, version int16) (err error) {
 func (b *Broker) responseReceiver() {
 	var dead error
 	inFlight := b.inFlight
+	handle := func(promise *responsePromise, packets []byte, err error) {
+		b.pendingResponses.Add(-1)
+		promise.handle(packets, err)
+	}
 
 	for promise := range b.responses {
 		if dead != nil {
@@ -1372,7 +1380,7 @@ func (b *Broker) responseReceiver() {
 			// we are not calling updateIncomingCommunicationMetrics()
 			b.addRequestInFlightMetrics(-1)
 			<-inFlight
-			promise.handle(nil, dead)
+			handle(promise, nil, dead)
 			continue
 		}
 
@@ -1385,7 +1393,7 @@ func (b *Broker) responseReceiver() {
 			b.updateIncomingCommunicationMetrics(bytesReadHeader, requestLatency)
 			dead = err
 			<-inFlight
-			promise.handle(nil, err)
+			handle(promise, nil, err)
 			continue
 		}
 
@@ -1395,7 +1403,7 @@ func (b *Broker) responseReceiver() {
 			b.updateIncomingCommunicationMetrics(bytesReadHeader, requestLatency)
 			dead = err
 			<-inFlight
-			promise.handle(nil, err)
+			handle(promise, nil, err)
 			continue
 		}
 		if decodedHeader.correlationID != promise.correlationID {
@@ -1404,7 +1412,7 @@ func (b *Broker) responseReceiver() {
 			// TODO if decoded ID > cur ID, save it so when cur ID catches up we have a response
 			dead = PacketDecodingError{fmt.Sprintf("correlation ID didn't match, wanted %d, got %d", promise.correlationID, decodedHeader.correlationID)}
 			<-inFlight
-			promise.handle(nil, dead)
+			handle(promise, nil, dead)
 			continue
 		}
 
@@ -1414,12 +1422,12 @@ func (b *Broker) responseReceiver() {
 		if err != nil {
 			dead = err
 			<-inFlight
-			promise.handle(nil, err)
+			handle(promise, nil, err)
 			continue
 		}
 
 		<-inFlight
-		promise.handle(buf, nil)
+		handle(promise, buf, nil)
 	}
 	close(b.done)
 }
