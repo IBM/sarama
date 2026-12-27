@@ -786,6 +786,24 @@ func (client *client) deregisterBroker(broker *Broker) {
 	}
 }
 
+// seedBrokerRotator is implemented by clients that can stop preferring a seed
+// broker that failed.
+type seedBrokerRotator interface {
+	rotateSeedBroker(broker *Broker)
+}
+
+// rotateSeedBroker moves a failed seed broker behind the other seeds, so that
+// LeastLoadedBroker returns a different one next. It does nothing if the broker
+// is not the first seed.
+func (client *client) rotateSeedBroker(broker *Broker) {
+	client.lock.Lock()
+	defer client.lock.Unlock()
+
+	if len(client.seedBrokers) > 1 && broker == client.seedBrokers[0] {
+		client.seedBrokers = append(slices.Clone(client.seedBrokers[1:]), broker)
+	}
+}
+
 func (client *client) resurrectDeadBrokers() {
 	client.lock.Lock()
 	defer client.lock.Unlock()
@@ -1400,6 +1418,12 @@ type nopCloserClient struct {
 // client's Close() method.
 func (ncc *nopCloserClient) Close() error {
 	return nil
+}
+
+func (ncc *nopCloserClient) rotateSeedBroker(broker *Broker) {
+	if client, ok := ncc.Client.(seedBrokerRotator); ok {
+		client.rotateSeedBroker(broker)
+	}
 }
 
 func (client *client) PartitionNotReadable(topic string, partition int32) bool {

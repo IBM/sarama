@@ -630,6 +630,8 @@ func (t *transactionManager) initProducerId() (int64, int16, error) {
 			if t.isTransactional() {
 				_ = coordinator.Close()
 				_ = t.client.RefreshTransactionCoordinator(t.transactionalID)
+			} else if client, ok := t.client.(seedBrokerRotator); ok {
+				client.rotateSeedBroker(coordinator)
 			}
 			return -1, -1, true, err
 		}
