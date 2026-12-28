@@ -3211,3 +3211,50 @@ func TestClusterAdminUpdateFeatures(t *testing.T) {
 		require.Equal(t, []UpdatableFeatureResult{{Feature: "metadata.version"}}, results)
 	})
 }
+
+func TestClusterAdminClientQuotasErrors(t *testing.T) {
+	entity := []QuotaEntityComponent{{EntityType: QuotaEntityUser, MatchType: QuotaMatchDefault}}
+	op := ClientQuotasOp{Key: "producer_byte_rate", Value: 1024}
+	message := "Cluster authorization failed."
+	empty := ""
+
+	for _, tc := range []struct {
+		name     string
+		errorMsg *string
+		want     string
+	}{
+		{"with message", &message, ErrClusterAuthorizationFailed.Error() + ": " + message},
+		{"with empty message", &empty, ErrClusterAuthorizationFailed.Error()},
+		{"without message", nil, ErrClusterAuthorizationFailed.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admin := singleBrokerAdmin(t, V2_6_0_0, map[string]requestHandlerFunc{
+				"DescribeClientQuotasRequest": func(req *request) encoderWithHeader {
+					return &DescribeClientQuotasResponse{
+						Version:   req.body.version(),
+						ErrorCode: ErrClusterAuthorizationFailed,
+						ErrorMsg:  tc.errorMsg,
+					}
+				},
+				"AlterClientQuotasRequest": func(req *request) encoderWithHeader {
+					return &AlterClientQuotasResponse{
+						Version: req.body.version(),
+						Entries: []AlterClientQuotasEntryResponse{{
+							ErrorCode: ErrClusterAuthorizationFailed,
+							ErrorMsg:  tc.errorMsg,
+							Entity:    entity,
+						}},
+					}
+				},
+			})
+
+			_, err := admin.DescribeClientQuotas(nil, false)
+			require.ErrorIs(t, err, ErrClusterAuthorizationFailed)
+			require.EqualError(t, err, tc.want)
+
+			err = admin.AlterClientQuotas(entity, op, false)
+			require.ErrorIs(t, err, ErrClusterAuthorizationFailed)
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
