@@ -669,3 +669,13 @@ func ExampleConfig_metrics() {
 	// gauge sarama.m2
 	//   value:               2
 }
+
+func TestUnknownCompressionCodecConfigValidation(t *testing.T) {
+	config := NewTestConfig()
+	config.Producer.Compression = CompressionCodec(5)
+	err := config.Validate()
+	var target ConfigurationError
+	if !errors.As(err, &target) || string(target) != "Producer.Compression is not a known compression codec (5)" {
+		t.Error("Expected unknown compression codec error, got ", err)
+	}
+}

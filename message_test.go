@@ -275,3 +275,24 @@ func TestCompressionCodecUnmarshal(t *testing.T) {
 		}
 	}
 }
+
+func TestCompressionCodecUnknown(t *testing.T) {
+	for _, cc := range []CompressionCodec{-1, 5, 6, 7, 99} {
+		if got, want := cc.String(), "unknown"; got[:len(want)] != want {
+			t.Errorf("CompressionCodec(%d).String() = %q, want prefix %q", cc, got, want)
+		}
+		if _, err := cc.MarshalText(); err == nil {
+			t.Errorf("CompressionCodec(%d).MarshalText() expected error", cc)
+		}
+	}
+	for _, cc := range []CompressionCodec{CompressionNone, CompressionGZIP, CompressionSnappy, CompressionLZ4, CompressionZSTD} {
+		text, err := cc.MarshalText()
+		if err != nil {
+			t.Fatalf("CompressionCodec(%d).MarshalText() error: %v", cc, err)
+		}
+		var back CompressionCodec
+		if err := back.UnmarshalText(text); err != nil || back != cc {
+			t.Errorf("round trip %d via %q = %d, %v", cc, text, back, err)
+		}
+	}
+}
