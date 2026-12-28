@@ -1747,11 +1747,8 @@ func (ca *clusterAdmin) DescribeClientQuotas(components []QuotaFilterComponent, 
 		return nil, err
 	}
 
-	if rsp.ErrorMsg != nil && len(*rsp.ErrorMsg) > 0 {
-		return nil, errors.New(*rsp.ErrorMsg)
-	}
-	if !errors.Is(rsp.ErrorCode, ErrNoError) {
-		return nil, rsp.ErrorCode
+	if err := ca.controllerError(rsp.ErrorCode, rsp.ErrorMsg); err != nil {
+		return nil, err
 	}
 
 	return rsp.Entries, nil
@@ -1783,11 +1780,8 @@ func (ca *clusterAdmin) AlterClientQuotas(entity []QuotaEntityComponent, op Clie
 	}
 
 	for _, entry := range rsp.Entries {
-		if entry.ErrorMsg != nil && len(*entry.ErrorMsg) > 0 {
-			return errors.New(*entry.ErrorMsg)
-		}
-		if !errors.Is(entry.ErrorCode, ErrNoError) {
-			return entry.ErrorCode
+		if err := ca.controllerError(entry.ErrorCode, entry.ErrorMsg); err != nil {
+			return err
 		}
 	}
 
