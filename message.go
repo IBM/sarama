@@ -33,13 +33,23 @@ const (
 type CompressionCodec int8
 
 func (cc CompressionCodec) String() string {
-	return []string{
-		"none",
-		"gzip",
-		"snappy",
-		"lz4",
-		"zstd",
-	}[int(cc)]
+	switch cc {
+	case CompressionNone:
+		return "none"
+	case CompressionGZIP:
+		return "gzip"
+	case CompressionSnappy:
+		return "snappy"
+	case CompressionLZ4:
+		return "lz4"
+	case CompressionZSTD:
+		return "zstd"
+	default:
+		// The codec occupies three bits on the wire, so a broker or a
+		// future Kafka version can hand us values we do not know yet.
+		// Formatting one must not panic.
+		return fmt.Sprintf("unknown(%d)", int8(cc))
+	}
 }
 
 // UnmarshalText returns a CompressionCodec from its string representation.
@@ -61,7 +71,12 @@ func (cc *CompressionCodec) UnmarshalText(text []byte) error {
 
 // MarshalText transforms a CompressionCodec into its string representation.
 func (cc CompressionCodec) MarshalText() ([]byte, error) {
-	return []byte(cc.String()), nil
+	switch cc {
+	case CompressionNone, CompressionGZIP, CompressionSnappy, CompressionLZ4, CompressionZSTD:
+		return []byte(cc.String()), nil
+	default:
+		return nil, fmt.Errorf("cannot marshal unknown compression codec (%d)", int8(cc))
+	}
 }
 
 // Message is a kafka message type

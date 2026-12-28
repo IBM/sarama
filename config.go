@@ -823,6 +823,12 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	switch c.Producer.Compression {
+	case CompressionNone, CompressionGZIP, CompressionSnappy, CompressionLZ4, CompressionZSTD:
+	default:
+		return ConfigurationError(fmt.Sprintf("Producer.Compression is not a known compression codec (%d)", int8(c.Producer.Compression)))
+	}
+
 	if c.Producer.Compression == CompressionLZ4 && !c.Version.IsAtLeast(V0_10_0_0) {
 		return ConfigurationError("lz4 compression requires Version >= V0_10_0_0")
 	}
