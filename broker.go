@@ -1813,7 +1813,7 @@ func (b *Broker) sendAndReceiveSASLOAuth(authSendReceiver func(authBytes []byte)
 
 	if isChallenge {
 		// Abort the token exchange. The broker returns the failure code.
-		_, err = authSendReceiver([]byte(`\x01`))
+		_, err = authSendReceiver([]byte{0x01})
 	}
 	return err
 }

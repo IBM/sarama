@@ -891,6 +891,29 @@ func TestSASLOAuthBearer(t *testing.T) {
 	}
 }
 
+func TestSASLOAuthBearerAbortsWithControlA(t *testing.T) {
+	var sent [][]byte
+	send := func(authBytes []byte) (*SaslAuthenticateResponse, error) {
+		sent = append(sent, authBytes)
+		if len(sent) == 1 {
+			return &SaslAuthenticateResponse{SaslAuthBytes: []byte(`{"status":"invalid_token"}`)}, nil
+		}
+		return nil, ErrSASLAuthenticationFailed
+	}
+
+	broker := &Broker{}
+	err := broker.sendAndReceiveSASLOAuth(send, newTokenProvider(&AccessToken{Token: "access-token-123"}, nil))
+	if !errors.Is(err, ErrSASLAuthenticationFailed) {
+		t.Errorf("Expected %v, got %v", ErrSASLAuthenticationFailed, err)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("Expected 2 client messages, got %d", len(sent))
+	}
+	if !bytes.Equal(sent[1], []byte{0x01}) {
+		t.Errorf("Expected a single 0x01 byte, got % x", sent[1])
+	}
+}
+
 // A mock scram client.
 type MockSCRAMClient struct {
 	done bool
