@@ -3,7 +3,6 @@ package sarama
 import (
 	"container/heap"
 	"errors"
-	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -424,7 +423,10 @@ func (b *roundRobinBalancer) Plan(memberAndMetadata map[string]ConsumerGroupMemb
 	sort.SliceStable(topicPartitions, func(i, j int) bool {
 		pi := topicPartitions[i]
 		pj := topicPartitions[j]
-		return pi.comparedValue() < pj.comparedValue()
+		if ret := strings.Compare(pi.topic, pj.topic); ret != 0 {
+			return ret < 0
+		}
+		return pi.partition < pj.partition
 	})
 
 	// sort members
@@ -474,10 +476,6 @@ func (b *roundRobinBalancer) AssignmentData(memberID string, topics map[string][
 type topicAndPartition struct {
 	topic     string
 	partition int32
-}
-
-func (tp *topicAndPartition) comparedValue() string {
-	return fmt.Sprintf("%s-%d", tp.topic, tp.partition)
 }
 
 type memberAndTopic struct {

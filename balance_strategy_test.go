@@ -186,6 +186,26 @@ func TestBalanceStrategyRoundRobin(t *testing.T) {
 				"M2": map[string][]int32{"T1": {1}},
 			},
 		},
+		{
+			// Partitions must be ordered numerically, not as strings:
+			// partition 10 comes after 9, not between 1 and 2.
+			members: map[string][]string{"M1": {"T1"}, "M2": {"T1"}},
+			topics:  map[string][]int32{"T1": {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}},
+			expected: BalanceStrategyPlan{
+				"M1": map[string][]int32{"T1": {0, 2, 4, 6, 8, 10}},
+				"M2": map[string][]int32{"T1": {1, 3, 5, 7, 9, 11}},
+			},
+		},
+		{
+			// Topic order is by topic name first: "a" sorts before
+			// "a-1" regardless of the partition numbers involved.
+			members: map[string][]string{"M1": {"a", "a-1"}, "M2": {"a", "a-1"}},
+			topics:  map[string][]int32{"a": {12}, "a-1": {2}},
+			expected: BalanceStrategyPlan{
+				"M1": map[string][]int32{"a": {12}},
+				"M2": map[string][]int32{"a-1": {2}},
+			},
+		},
 	}
 
 	strategy := NewBalanceStrategyRoundRobin()
