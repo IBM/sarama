@@ -881,9 +881,10 @@ func (child *partitionConsumer) parseRecords(batch *RecordBatch) ([]*ConsumerMes
 		})
 		child.offset = offset + 1
 	}
-	if len(messages) == 0 {
-		child.offset++
-	}
+	// Move past the whole batch: compaction can remove records from its end but
+	// keeps its last offset, so a fetch from that gap returns the same batch
+	// again. An older batch must not move the offset backwards.
+	child.offset = max(child.offset, batch.LastOffset()+1)
 	return messages, nil
 }
 
