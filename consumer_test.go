@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1742,6 +1743,69 @@ func TestConsumerExpiryTicker(t *testing.T) {
 	safeClose(t, consumer)
 	safeClose(t, master)
 	broker0.Close()
+}
+
+type countingInterceptor struct {
+	mu    sync.Mutex
+	calls map[int64]int
+}
+
+func (c *countingInterceptor) OnConsume(msg *ConsumerMessage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls[msg.Offset]++
+}
+
+func TestConsumerInterceptorsRunOnceAfterExpiry(t *testing.T) {
+	broker0 := NewMockBroker(t, 0)
+	fetchResponse1 := &FetchResponse{}
+	for i := 1; i <= 8; i++ {
+		fetchResponse1.AddMessage("my_topic", 0, nil, testMsg, int64(i))
+	}
+	broker0.SetHandlerByMap(map[string]MockResponse{
+		"MetadataRequest": NewMockMetadataResponse(t).
+			SetBroker(broker0.Addr(), broker0.BrokerID()).
+			SetLeader("my_topic", 0, broker0.BrokerID()),
+		"OffsetRequest": NewMockOffsetResponse(t).
+			SetOffset("my_topic", 0, OffsetNewest, 1234).
+			SetOffset("my_topic", 0, OffsetOldest, 1),
+		"FetchRequest": NewMockSequence(fetchResponse1),
+	})
+
+	interceptor := &countingInterceptor{calls: make(map[int64]int)}
+	config := NewTestConfig()
+	config.ChannelBufferSize = 0
+	config.Consumer.MaxProcessingTime = 10 * time.Millisecond
+	config.Consumer.Interceptors = []ConsumerInterceptor{interceptor}
+	master, err := NewConsumer([]string{broker0.Addr()}, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	consumer, err := master.ConsumePartition("my_topic", 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 1; i <= 8; i++ {
+		if i == 4 {
+			// stall long enough for the subscription to be abandoned
+			time.Sleep(10 * config.Consumer.MaxProcessingTime)
+		}
+		assertMessageOffset(t, <-consumer.Messages(), int64(i))
+	}
+
+	safeClose(t, consumer)
+	safeClose(t, master)
+	broker0.Close()
+
+	interceptor.mu.Lock()
+	defer interceptor.mu.Unlock()
+	for offset := int64(1); offset <= 8; offset++ {
+		if calls := interceptor.calls[offset]; calls != 1 {
+			t.Errorf("Expected 1 interceptor call for offset %d, got %d", offset, calls)
+		}
+	}
 }
 
 func TestPartitionConsumerBrokerRace(t *testing.T) {

@@ -792,8 +792,11 @@ feederLoop:
 					child.responseResult = errTimedOut
 					broker.acks.Done()
 				remainingLoop:
-					for _, msg = range msgs[i:] {
-						child.interceptors(msg)
+					for j, msg := range msgs[i:] {
+						// interceptors have already run for the message that timed out
+						if j > 0 {
+							child.interceptors(msg)
+						}
 						select {
 						case child.messages <- msg:
 						case <-child.dying:
