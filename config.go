@@ -52,7 +52,12 @@ type Config struct {
 
 		// All three of the below configurations are similar to the
 		// `socket.timeout.ms` setting in JVM kafka. All of them default
-		// to 30 seconds.
+		// to 30 seconds. ReadTimeout does not have to cover the time the
+		// broker holds a request on purpose; that is added on top of it:
+		// Consumer.MaxWaitTime for Fetch, Consumer.Group.Rebalance.Timeout
+		// for JoinGroup, Producer.Timeout for Produce (except with
+		// WaitForLocal), and the request Timeout for admin requests such as
+		// CreateTopics.
 		DialTimeout  time.Duration // How long to wait for the initial connection.
 		ReadTimeout  time.Duration // How long to wait for a response.
 		WriteTimeout time.Duration // How long to wait for a transmit.

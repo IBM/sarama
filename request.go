@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"time"
 )
 
 type protocolBody interface {
@@ -15,6 +16,14 @@ type protocolBody interface {
 	headerVersion() int16
 	isValidVersion() bool
 	requiredVersion() KafkaVersion
+}
+
+// holdTimer is implemented by requests that the broker may deliberately hold
+// before responding, such as a JoinGroup waiting for the other members or a
+// Fetch waiting for MaxWaitTime. The response read deadline is
+// Net.ReadTimeout plus holdTime, so Net.ReadTimeout does not have to cover it.
+type holdTimer interface {
+	holdTime() time.Duration
 }
 
 type request struct {

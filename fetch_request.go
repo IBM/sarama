@@ -1,5 +1,7 @@
 package sarama
 
+import "time"
+
 type fetchRequestBlock struct {
 	Version int16
 	// currentLeaderEpoch contains the current leader epoch of the partition.
@@ -339,6 +341,10 @@ func (r *FetchRequest) requiredVersion() KafkaVersion {
 	default:
 		return V2_3_0_0
 	}
+}
+
+func (r *FetchRequest) holdTime() time.Duration {
+	return time.Duration(r.MaxWaitTime) * time.Millisecond
 }
 
 func (r *FetchRequest) AddBlock(topic string, partitionID int32, fetchOffset int64, maxBytes int32, leaderEpoch int32) {

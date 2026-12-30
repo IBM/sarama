@@ -168,6 +168,10 @@ func (c *CreateTopicsRequest) requiredVersion() KafkaVersion {
 	}
 }
 
+func (c *CreateTopicsRequest) holdTime() time.Duration {
+	return c.Timeout
+}
+
 type TopicDetail struct {
 	// NumPartitions contains the number of partitions to create in the topic, or
 	// -1 if we are either specifying a manual partition assignment or using the

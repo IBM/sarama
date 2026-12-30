@@ -111,6 +111,10 @@ func (r *CreatePartitionsRequest) requiredVersion() KafkaVersion {
 	}
 }
 
+func (c *CreatePartitionsRequest) holdTime() time.Duration {
+	return c.Timeout
+}
+
 type TopicPartition struct {
 	Count      int32
 	Assignment [][]int32

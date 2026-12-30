@@ -114,6 +114,10 @@ func (d *DeleteRecordsRequest) requiredVersion() KafkaVersion {
 	}
 }
 
+func (d *DeleteRecordsRequest) holdTime() time.Duration {
+	return d.Timeout
+}
+
 func (d *DeleteRecordsRequest) isFlexible() bool {
 	return d.isFlexibleVersion(d.Version)
 }

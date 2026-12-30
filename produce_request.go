@@ -1,6 +1,10 @@
 package sarama
 
-import "github.com/rcrowley/go-metrics"
+import (
+	"time"
+
+	"github.com/rcrowley/go-metrics"
+)
 
 // RequiredAcks is used in Produce Requests to tell the broker how many replica acknowledgements
 // it must see before responding. Any of the constants defined here are valid. On broker versions
@@ -285,6 +289,15 @@ func (r *ProduceRequest) requiredVersion() KafkaVersion {
 	default:
 		return V2_1_0_0
 	}
+}
+
+// holdTime is how long the leader may wait for other replicas; Timeout does
+// not apply when it only waits for its own log.
+func (r *ProduceRequest) holdTime() time.Duration {
+	if r.RequiredAcks == WaitForLocal {
+		return 0
+	}
+	return time.Duration(r.Timeout) * time.Millisecond
 }
 
 func (r *ProduceRequest) ensureRecords(topic string, partition int32) {
