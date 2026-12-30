@@ -2266,6 +2266,24 @@ func Test_partitionConsumer_parseResponse(t *testing.T) {
 	}
 }
 
+func Test_partitionConsumer_parseResponseStaleEmptyBatch(t *testing.T) {
+	// The empty batch ends at offset 0, before the requested offset.
+	var response FetchResponse
+	require.NoError(t, versionedDecode(emptyRecordsFetchResponsev11, &response, 11, nil))
+	child := &partitionConsumer{
+		broker:    &brokerConsumer{broker: &Broker{}},
+		conf:      NewTestConfig(),
+		topic:     "topic",
+		partition: 5,
+		offset:    10,
+	}
+
+	messages, err := child.parseResponse(&response)
+	require.NoError(t, err)
+	assert.Empty(t, messages)
+	assert.Equal(t, int64(10), child.offset)
+}
+
 func Test_partitionConsumer_parseResponseEmptyBatch(t *testing.T) {
 	lrbOffset := int64(6)
 	block := &FetchResponseBlock{
