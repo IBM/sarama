@@ -242,6 +242,8 @@ func allocateBody(key, version int16) protocolBody {
 		// 68: ConsumerGroupHeartbeatRequest
 	case apiKeyConsumerGroupDescribe:
 		return &ConsumerGroupDescribeRequest{Version: version}
+	case apiKeyShareGroupHeartbeat:
+		return &ShareGroupHeartbeatRequest{Version: version}
 	}
 	return nil
 }
@@ -349,6 +351,8 @@ func allocateResponseBody(key, version int16) protocolBody {
 		return &ListTransactionsResponse{Version: version}
 	case apiKeyConsumerGroupDescribe:
 		return &ConsumerGroupDescribeResponse{Version: version}
+	case apiKeyShareGroupHeartbeat:
+		return &ShareGroupHeartbeatResponse{Version: version}
 	}
 	return nil
 }

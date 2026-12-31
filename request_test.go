@@ -84,6 +84,7 @@ var names = map[int16]string{
 	67:                                 "AllocateProducerIdsRequest",
 	68:                                 "ConsumerGroupHeartbeatRequest",
 	apiKeyConsumerGroupDescribe:        "ConsumerGroupDescribeRequest",
+	apiKeyShareGroupHeartbeat:          "ShareGroupHeartbeatRequest",
 }
 
 // TestAllocateBodyProtocolVersions tests two related version expectations:
@@ -465,6 +466,7 @@ func TestAllocateBodyProtocolVersions(t *testing.T) {
 		{
 			V4_1_0_0,
 			map[int16]int16{
+				apiKeyShareGroupHeartbeat: 1, // new in 4.1
 				// TODO: ProduceRequest v13 is not supported, but expected for KafkaVersion 4.1.0
 				// apiKeyProduce:                     13, // up from 12
 				// TODO: FetchRequest v18 is not supported, but expected for KafkaVersion 4.1.0
@@ -536,6 +538,7 @@ func TestAllocateBodyProtocolVersions(t *testing.T) {
 				apiKeyDescribeTransactions:         maxVersion(&DescribeTransactionsRequest{}),
 				apiKeyListTransactions:             maxVersion(&ListTransactionsRequest{}),
 				apiKeyConsumerGroupDescribe:        maxVersion(&ConsumerGroupDescribeRequest{}),
+				apiKeyShareGroupHeartbeat:          1, // there is no version 0 to count from
 			},
 		},
 	}

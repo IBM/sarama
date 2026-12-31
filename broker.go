@@ -1047,6 +1047,18 @@ func (b *Broker) ConsumerGroupDescribe(req *ConsumerGroupDescribeRequest) (*Cons
 	return res, nil
 }
 
+// ShareGroupHeartbeat sends a heartbeat of a KIP-932 share group member to this broker,
+// which has to be the coordinator of the group.
+func (b *Broker) ShareGroupHeartbeat(req *ShareGroupHeartbeatRequest) (*ShareGroupHeartbeatResponse, error) {
+	res := new(ShareGroupHeartbeatResponse)
+
+	if err := b.sendAndReceive(req, res); err != nil {
+		return nil, err
+	}
+
+	return res, nil
+}
+
 // DescribeProducers sends a request to list the active producer state for
 // topic partitions led by this broker
 func (b *Broker) DescribeProducers(req *DescribeProducersRequest) (*DescribeProducersResponse, error) {
