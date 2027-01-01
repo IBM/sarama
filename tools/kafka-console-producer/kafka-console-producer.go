@@ -119,21 +119,11 @@ func main() {
 	}
 
 	if *headers != "" {
-		var hdrs []sarama.RecordHeader
-		for h := range strings.SplitSeq(*headers, ",") {
-			if header := strings.Split(h, ":"); len(header) != 2 {
-				printUsageErrorAndExit("-header should be key:value. Example: -headers=foo:bar,bar:foo")
-			} else {
-				hdrs = append(hdrs, sarama.RecordHeader{
-					Key:   []byte(header[0]),
-					Value: []byte(header[1]),
-				})
-			}
+		hdrs, err := parseHeaders(*headers)
+		if err != nil {
+			printUsageErrorAndExit("-header should be key:value. Example: -headers=foo:bar,bar:foo")
 		}
-
-		if len(hdrs) != 0 {
-			message.Headers = hdrs
-		}
+		message.Headers = hdrs
 	}
 
 	producer, err := sarama.NewSyncProducer(strings.Split(*brokerList, ","), config)
