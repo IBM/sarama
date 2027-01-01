@@ -33,6 +33,23 @@ var (
 	logger = log.New(os.Stderr, "", log.LstdFlags)
 )
 
+// parseHeaders parses a comma-separated list of key:value headers. Values may
+// themselves contain colons; only the first colon separates key from value.
+func parseHeaders(headers string) ([]sarama.RecordHeader, error) {
+	var hdrs []sarama.RecordHeader
+	for h := range strings.SplitSeq(headers, ",") {
+		key, value, ok := strings.Cut(h, ":")
+		if !ok {
+			return nil, fmt.Errorf("invalid header %q: expected key:value", h)
+		}
+		hdrs = append(hdrs, sarama.RecordHeader{
+			Key:   []byte(key),
+			Value: []byte(value),
+		})
+	}
+	return hdrs, nil
+}
+
 func main() {
 	flag.Parse()
 
@@ -102,21 +119,11 @@ func main() {
 	}
 
 	if *headers != "" {
-		var hdrs []sarama.RecordHeader
-		for h := range strings.SplitSeq(*headers, ",") {
-			if header := strings.Split(h, ":"); len(header) != 2 {
-				printUsageErrorAndExit("-header should be key:value. Example: -headers=foo:bar,bar:foo")
-			} else {
-				hdrs = append(hdrs, sarama.RecordHeader{
-					Key:   []byte(header[0]),
-					Value: []byte(header[1]),
-				})
-			}
+		hdrs, err := parseHeaders(*headers)
+		if err != nil {
+			printUsageErrorAndExit("-header should be key:value. Example: -headers=foo:bar,bar:foo")
 		}
-
-		if len(hdrs) != 0 {
-			message.Headers = hdrs
-		}
+		message.Headers = hdrs
 	}
 
 	producer, err := sarama.NewSyncProducer(strings.Split(*brokerList, ","), config)
