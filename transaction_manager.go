@@ -88,7 +88,7 @@ type transactionManager struct {
 	// When producer need to bump it's epoch. Produce errors set it from
 	// brokerProducer goroutines, so it is atomic.
 	epochBumpRequired atomic.Bool
-	// Record last seen error.
+	// Record last seen error (guarded by statusLock).
 	lastError error
 
 	// Ensure that status is never accessed with a race-condition.
@@ -233,6 +233,14 @@ func (t *transactionManager) currentTxnStatus() ProducerTxnStatusFlag {
 	return t.status
 }
 
+// Get current transaction status and last error atomically under statusLock.
+func (t *transactionManager) currentTxnStatusAndError() (ProducerTxnStatusFlag, error) {
+	t.statusLock.RLock()
+	defer t.statusLock.RUnlock()
+
+	return t.status, t.lastError
+}
+
 // Try to transition to a valid status and return an error otherwise.
 func (t *transactionManager) transitionTo(target ProducerTxnStatusFlag, err error) error {
 	t.statusLock.Lock()
@@ -304,12 +312,13 @@ func (t *transactionManager) addOffsetsToTxn(offsetsToAdd map[string][]*Partitio
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
-	if t.currentTxnStatus()&ProducerTxnFlagInTransaction == 0 {
+	status, lastErr := t.currentTxnStatusAndError()
+	if status&ProducerTxnFlagInTransaction == 0 {
 		return ErrTransactionNotReady
 	}
 
-	if t.currentTxnStatus()&ProducerTxnFlagFatalError != 0 {
-		return t.lastError
+	if status&ProducerTxnFlagFatalError != 0 {
+		return lastErr
 	}
 
 	key := newGroupMetadataKey(groupMetadata)
@@ -803,10 +812,11 @@ func (t *transactionManager) finishTransaction(commit bool) error {
 	defer t.mutex.Unlock()
 
 	// Ensure no error when committing or aborting
-	if commit && t.currentTxnStatus()&ProducerTxnFlagInError != 0 {
-		return t.lastError
-	} else if !commit && t.currentTxnStatus()&ProducerTxnFlagFatalError != 0 {
-		return t.lastError
+	status, lastErr := t.currentTxnStatusAndError()
+	if commit && status&ProducerTxnFlagInError != 0 {
+		return lastErr
+	} else if !commit && status&ProducerTxnFlagFatalError != 0 {
+		return lastErr
 	}
 
 	// if nothing has been added to the transaction on the brokers and a commit
@@ -836,8 +846,8 @@ func (t *transactionManager) finishTransaction(commit bool) error {
 		}
 	}
 
-	if t.currentTxnStatus()&ProducerTxnFlagFatalError != 0 {
-		return t.lastError
+	if status, lastErr := t.currentTxnStatusAndError(); status&ProducerTxnFlagFatalError != 0 {
+		return lastErr
 	}
 
 	if err := t.endTxn(commit); err != nil {
@@ -886,8 +896,8 @@ func (t *transactionManager) publishTxnPartitions() error {
 	t.partitionInTxnLock.Lock()
 	defer t.partitionInTxnLock.Unlock()
 
-	if t.currentTxnStatus()&ProducerTxnFlagInError != 0 {
-		return t.lastError
+	if status, lastErr := t.currentTxnStatusAndError(); status&ProducerTxnFlagInError != 0 {
+		return lastErr
 	}
 
 	if len(t.pendingPartitionsInCurrentTxn) == 0 {

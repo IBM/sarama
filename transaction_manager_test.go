@@ -4,6 +4,9 @@ package sarama
 
 import (
 	"errors"
+	"io"
+	"log"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1089,4 +1092,83 @@ func TestPublishPartitionToTxn(t *testing.T) {
 			require.Equal(t, tc.expectedPendingPartitions, txmng.pendingPartitionsInCurrentTxn, tc)
 		}()
 	}
+}
+
+func TestTxnManagerLastErrorRace(t *testing.T) {
+	prevDebugLogger := DebugLogger
+	DebugLogger = log.New(io.Discard, "", 0)
+	defer func() { DebugLogger = prevDebugLogger }()
+
+	txmng := &transactionManager{
+		status:                        ProducerTxnFlagInTransaction,
+		pendingPartitionsInCurrentTxn: topicPartitionSet{},
+		partitionsInCurrentTxn:        topicPartitionSet{},
+		offsetsInCurrentTxn:           make(map[groupMetadataKey]topicPartitionOffsets),
+		groupMetadataInCurrentTxn:     make(map[groupMetadataKey]*ConsumerGroupMetadata),
+	}
+
+	errA := errors.New("boom-a")
+	errB := ConfigurationError("boom-b")
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Writer goroutine cycles through valid transitions that alternate lastError
+	// between two distinct error types and nil.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range 200000 {
+			err := error(errA)
+			if i%2 == 1 {
+				err = errB
+			}
+			_ = txmng.transitionTo(ProducerTxnFlagInError|ProducerTxnFlagAbortableError, err)
+			_ = txmng.transitionTo(ProducerTxnFlagEndTransaction|ProducerTxnFlagAbortingTransaction, nil)
+			_ = txmng.transitionTo(ProducerTxnFlagReady, nil)
+			_ = txmng.transitionTo(ProducerTxnFlagInTransaction, nil)
+		}
+		close(done)
+	}()
+
+	// Reader goroutine exercises publishTxnPartitions concurrently with transitionTo.
+	// Without statusLock guarding reads of lastError, this is a data race and can
+	// also observe a torn error interface or a mismatched status/error pair.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				if err := txmng.publishTxnPartitions(); err != nil {
+					if err.Error() != errA.Error() && err.Error() != errB.Error() {
+						t.Errorf("unexpected error from publishTxnPartitions: %v", err)
+						return
+					}
+				}
+			}
+		}
+	}()
+
+	// Also exercise finishTransaction(true) concurrently with transitionTo.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				if err := txmng.finishTransaction(true); err != nil {
+					if err != ErrTransitionNotAllowed && err.Error() != errA.Error() && err.Error() != errB.Error() {
+						t.Errorf("unexpected error from finishTransaction: %v", err)
+						return
+					}
+				}
+			}
+		}
+	}()
+
+	wg.Wait()
 }
